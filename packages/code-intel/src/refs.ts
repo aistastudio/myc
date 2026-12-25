@@ -308,6 +308,83 @@ function javaGenericNameKind(generic: TSNode): RefKind {
   return "type";
 }
 
+const RUST_USE_PATH: ReadonlySet<string> = new Set([
+  "scoped_identifier",
+  "scoped_use_list",
+  "use_list",
+  "use_as_clause",
+  "use_wildcard",
+]);
+
+function isRustUsePath(parent: TSNode): boolean {
+  let node: TSNode | null = parent;
+  while (node !== null && RUST_USE_PATH.has(node.type)) node = node.parent;
+  return node?.type === "use_declaration";
+}
+
+const RUST_BINDING_PATTERNS: ReadonlySet<string> = new Set([
+  "tuple_pattern",
+  "slice_pattern",
+  "reference_pattern",
+  "ref_pattern",
+  "mut_pattern",
+  "captured_pattern",
+  "or_pattern",
+  "closure_parameters",
+]);
+
+/** Узел вызываемого имени может быть обёрнут в `::<T>`. */
+function rustIsCallee(node: TSNode): boolean {
+  let callee = node;
+  let parent = callee.parent;
+  if (parent?.type === "generic_function" && fieldIs(parent, "function", callee)) {
+    callee = parent;
+    parent = callee.parent;
+  }
+  return parent !== null && (
+    (parent.type === "call_expression" && fieldIs(parent, "function", callee)) ||
+    (parent.type === "macro_invocation" && fieldIs(parent, "macro", callee))
+  );
+}
+
+function rustRefKindOf(node: TSNode): RefKind | null {
+  const parent = node.parent;
+  if (parent === null) return null;
+  const pt = parent.type;
+
+  if (pt === "use_as_clause" || pt === "extern_crate_declaration") {
+    if (fieldIs(parent, "alias", node)) return null;
+  }
+  if (pt === "extern_crate_declaration" || isRustUsePath(parent)) return "import";
+
+  // Аргументы и тела макросов — токены до раскрытия, а не выражения Rust.
+  if (pt === "token_tree" || pt === "token_tree_pattern") return null;
+  if (pt === "type_parameters") return null;
+  if (pt === "constrained_type_parameter" && fieldIs(parent, "left", node)) return null;
+  if (RUST_BINDING_PATTERNS.has(pt) || fieldIs(parent, "pattern", node)) return null;
+  if (pt === "match_pattern" && !fieldIs(parent, "condition", node)) return null;
+  if (pt === "tuple_struct_pattern") return fieldIs(parent, "type", node) ? "type" : null;
+
+  if (pt === "scoped_identifier" && fieldIs(parent, "name", node)) {
+    if (rustIsCallee(parent)) return "call";
+    const context = parent.parent;
+    if (context?.type === "tuple_struct_pattern" && fieldIs(context, "type", parent)) return "type";
+    return "read";
+  }
+  if (pt === "field_expression" && fieldIs(parent, "field", node)) {
+    return rustIsCallee(parent) ? "call" : "prop";
+  }
+  if (pt === "scoped_type_identifier" && fieldIs(parent, "name", node)) return "type";
+  if (pt === "struct_expression" && fieldIs(parent, "name", node)) return "type";
+  if (pt === "field_pattern" || pt === "field_initializer") {
+    if (fieldIs(parent, "name", node)) return "prop";
+  }
+  if (fieldIs(parent, "name", node)) return null;
+  if (rustIsCallee(node)) return "call";
+  if (node.type === "type_identifier" || fieldIs(parent, "type", node)) return "type";
+  return "read";
+}
+
 /**
  * Роль вхождения, или null — это не ссылка (объявление, параметр, ключ
  * объектного литерала).
@@ -484,8 +561,8 @@ export function listDefsAndRefs(
         }
       }
 
-      if (NAME_NODES.has(node.type)) {
-        const kind = refKindOf(node);
+      if (NAME_NODES.has(node.type) || (lang === "rust" && node.type === "field_identifier")) {
+        const kind = lang === "rust" ? rustRefKindOf(node) : refKindOf(node);
         if (kind !== null) {
           const text = node.text;
           if (text.length > 0) {

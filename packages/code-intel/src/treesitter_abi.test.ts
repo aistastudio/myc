@@ -40,6 +40,7 @@ describe("грамматики запускаются на этой паре в�
     ["ts", "export function f(): number {\n  return 1;\n}\n"],
     ["py", "def f():\n    return 1\n"],
     ["cs", "void f()\n{\n    return;\n}\n"],
+    ["rust", "pub fn f() -> u32 {\n    1\n}\n"],
   ] as const) {
     test(`${lang}: грамматика грузится и даёт символы`, async () => {
       await loadLang(lang);

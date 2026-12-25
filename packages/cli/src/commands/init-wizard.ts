@@ -20,7 +20,7 @@
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { DEFAULT_MODEL_ID, MODELS } from "@myc/embed";
 import { HARNESSES } from "@myc/swarm";
@@ -34,7 +34,8 @@ export interface WizardPlan {
   readonly codeIntel?: "builtin" | "auto" | "graft" | "off";
   /** id модели из MODELS; отсутствие — не качать. */
   readonly embedModel?: string;
-  readonly grammars?: boolean;
+  /** true — autodetect languages; an array is an explicit selection. */
+  readonly grammars?: true | readonly string[];
   readonly server?: { readonly url: string; readonly token?: string };
   readonly sync?: "auto" | "manual";
   /** Пустой список — wire не звать. */
@@ -153,7 +154,7 @@ async function askServerPlan(i: WizardInput): Promise<Pick<WizardPlan, "server" 
 async function askAgentsPlan(i: WizardInput): Promise<Pick<WizardPlan, "agents" | "agentsMd" | "statusline" | "queueHook">> {
   process.stderr.write(
     "Wire agent harnesses (hooks, MCP server, skill)?\n" +
-      `  1) all six: ${KNOWN_AGENTS.join(",")}\n` +
+      `  1) all ${KNOWN_AGENTS.length}: ${KNOWN_AGENTS.join(",")}\n` +
       "  2) choose    3) skip (default)\n",
   );
   const choice = (await i.ask("Choice", { def: "3" })).trim().toLowerCase();
@@ -315,7 +316,7 @@ export interface WizardApplied {
 
 export interface WizardDeps {
   readonly runModelsFetch: (ctx: CommandContext, modelId: string) => Promise<CommandResult>;
-  readonly runCodeFetch: (ctx: CommandContext) => Promise<CommandResult>;
+  readonly runCodeFetch: (ctx: CommandContext, languages: readonly string[]) => Promise<CommandResult>;
   readonly runWire: (ctx: CommandContext, flags: Record<string, string | boolean>) => Promise<CommandResult>;
 }
 
@@ -335,12 +336,16 @@ export const realWizardDeps: WizardDeps = {
     if (fetch.handler === undefined) return noHandler("models fetch");
     return fetch.handler(withArgs(ctx, [modelId], {}));
   },
-  runCodeFetch: async (ctx) => {
+  runCodeFetch: async (ctx, languages) => {
+    const { detectSetupLanguages } = await import("./init-setup.ts");
+    const wanted = languages.length > 0 ? languages
+      : (await detectSetupLanguages(ctx.globals.directory ?? process.cwd())).languages.map(({ id }) => id);
+    if (wanted.length === 0) return { ok: true, data: null, meta: { no_languages: true } };
     const { createCodeCommand } = await import("./code.ts");
     const code = createCodeCommand();
     const fetch = (code.subcommands ?? []).find((c) => c.name === "fetch") ?? code;
     if (fetch.handler === undefined) return noHandler("code fetch");
-    return fetch.handler(withArgs(ctx, ["fetch"], {}));
+    return fetch.handler(withArgs(ctx, wanted, {}));
   },
   runWire: async (ctx, flags) => {
     const { createWireCommand } = await import("./wire.ts");
@@ -383,6 +388,12 @@ export async function applyWizardPlan(
   const applied: string[] = [];
   const next: string[] = [];
   const warnings: { code: string; msg: string }[] = [];
+  const projectCtx = { ...ctx, globals: { ...ctx.globals, directory: dirname(o.mycDir) } };
+
+  if (plan.codeIntel !== undefined) {
+    setTomlKey(o.mycDir, "code_intel", plan.codeIntel);
+    applied.push(`code_intel = "${plan.codeIntel}"`);
+  }
 
   if (plan.server !== undefined) {
     setTomlKey(o.mycDir, "server", plan.server.url);
@@ -410,19 +421,23 @@ export async function applyWizardPlan(
   }
 
   if (plan.embedModel !== undefined) {
-    const r = await deps.runModelsFetch(ctx, plan.embedModel);
+    const r = await deps.runModelsFetch(projectCtx, plan.embedModel);
     if (r.ok) applied.push(`model ${plan.embedModel}`);
     else warnings.push({ code: "wizard.model", msg: `models fetch: ${r.msg}` });
   }
 
-  if (plan.grammars === true) {
-    const r = await deps.runCodeFetch(ctx);
-    if (r.ok) applied.push("code grammars");
-    else warnings.push({ code: "wizard.grammars", msg: `code fetch: ${r.msg}` });
+  if (plan.grammars !== undefined) {
+    const languages = plan.grammars === true ? [] : plan.grammars;
+    const r = await deps.runCodeFetch(projectCtx, languages);
+    if (r.ok && r.meta?.["no_languages"] !== true) {
+      applied.push(languages.length === 0 ? "code grammars" : `code grammars: ${languages.join(",")}`);
+      next.push("myc code index");
+    }
+    if (!r.ok) warnings.push({ code: "wizard.grammars", msg: `code fetch: ${r.msg}` });
   }
 
   if (plan.agents !== undefined && plan.agents.length > 0) {
-    const r = await deps.runWire(ctx, {
+    const r = await deps.runWire(projectCtx, {
       agents: plan.agents.join(","),
       ...(plan.agentsMd === true ? { "agents-md": true } : {}),
       ...(plan.statusline === true ? { "status-line": true } : {}),

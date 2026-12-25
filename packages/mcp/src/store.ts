@@ -248,7 +248,7 @@ export async function openMcpStore(
       failure: {
         code: "ws.not_initialized",
         msg: `workspace not initialized: ${dbPath} is missing`,
-        hint: "myc init",
+        hint: "myc --json init --plan",
       },
     };
   }

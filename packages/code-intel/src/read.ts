@@ -699,7 +699,7 @@ export interface SkeletonEntry {
    * (`code_index.ts`, `INSERT ... VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)`), и
    * разбор её никогда не заполнял. Читать её значило бы печатать «ничего не
    * экспортировано» про файл, где экспортировано всё. Текст сигнатуры мы к
-   * этому моменту уже прочитали, и `export` в его начале — тот же факт из
+   * этому моменту уже прочитали, и `export` или Rust `pub` в начале — факт из
    * первых рук. Когда индексатор начнёт писать колонку, здесь останется взять
    * её и удалить эту оговорку; пока колонка врёт, врать за ней нельзя.
    */
@@ -726,6 +726,7 @@ export interface FileSkeleton {
    * в таком ответе могут указывать не туда, и молчать об этом нельзя.
    */
   readonly stale: boolean;
+  readonly signatureWarning?: string;
   readonly tookMs: number;
 }
 
@@ -770,12 +771,66 @@ function signatureAt(lines: readonly string[], start: number, end: number): stri
       break;
     }
   }
+  return formatSignature(out, closed);
+}
+
+function formatSignature(lines: readonly string[], closed: boolean): string {
   // Обрыв обязан быть виден. Сигнатура, которой не хватило потолка строк или
   // ширины, без метки читается как ЗАКОНЧЕННАЯ — и агент строит вызов по
   // половине списка параметров.
-  const flat = out.join(" ").replace(/\s+/g, " ").trim();
+  const flat = lines.join(" ").replace(/\s+/g, " ").trim();
   if (flat.length > SIGNATURE_MAX_CHARS) return `${flat.slice(0, SIGNATURE_MAX_CHARS - 1)} …`;
   return closed ? flat : `${flat} …`;
+}
+
+interface RustSkeletonSite {
+  readonly column: number;
+  readonly signature: string;
+  readonly nesting: number;
+}
+
+/** Узлы на одной строке имеют одинаковый спан в индексе, но разные колонки. */
+async function rustSkeletonSites(source: string): Promise<{
+  sites: ReadonlyMap<string, RustSkeletonSite>;
+  warning?: string;
+}> {
+  const { defAt, defNameOf, loadLang, MissingResourceError, parserForLang } = await import("./symbols.ts");
+  const sites = new Map<string, RustSkeletonSite>();
+  try {
+    await loadLang("rust");
+  } catch (e) {
+    if (e instanceof MissingResourceError) return { sites, warning: `${e.message}. ${e.hint}` };
+    throw e;
+  }
+  const tree = parserForLang("rust").parse(source);
+  try {
+    const visit = (node: typeof tree.rootNode, nesting: number): void => {
+      const kind = defAt(node, "rust");
+      const name = kind === null ? null : defNameOf(node);
+      if (name !== null) {
+        const { row, column } = node.startPosition;
+        const body = node.childForFieldName("body");
+        // Начало тела берём из AST: скобка в `-> Buffer<{ N }>` входит в сигнатуру.
+        const bodyStart = body?.firstChild?.type === "{" ? body.startIndex : undefined;
+        const macroStart = kind === "macro" ? node.children.find((child) => child.type === "{")?.startIndex : undefined;
+        const valueStart = kind === "constant" || kind === "static" ? node.childForFieldName("value")?.startIndex : undefined;
+        const end = bodyStart ?? macroStart ?? valueStart ?? node.endIndex;
+        const header = source.slice(node.startIndex, end).trimEnd().replace(/[;=]$/, "");
+        const lines = header.split("\n", SIGNATURE_MAX_LINES + 1);
+        const signature = formatSignature(lines.slice(0, SIGNATURE_MAX_LINES), lines.length <= SIGNATURE_MAX_LINES);
+        sites.set(`${row + 1}:${name}`, { column, nesting, signature });
+      }
+      const childNesting = name === null ? nesting : nesting + 1;
+      for (let i = 0; i < node.namedChildCount; i++) {
+        const child = node.namedChild(i);
+        if (child !== null) visit(child, childNesting);
+      }
+    };
+    visit(tree.rootNode, 0);
+    return { sites };
+  } finally {
+    tree.delete();
+  }
 }
 
 /**
@@ -785,7 +840,7 @@ function signatureAt(lines: readonly string[], start: number, end: number): stri
  * читателю не нужно втягивать файл целиком, и разница называется числом
  * (`fileBytes` против `skeletonBytes`), а не обещанием.
  */
-export function fileSkeleton(
+export async function fileSkeleton(
   db: Database,
   repo: RepoRef,
   path: string,
@@ -796,7 +851,7 @@ export function fileSkeleton(
    * репозитории есть, и «файла нет» было бы неправдой.
    */
   fallbackRoot?: string,
-): FileSkeleton {
+): Promise<FileSkeleton> {
   const t0 = performance.now();
   const v = viewOf(repo);
   const defs = fileDefs(db, v, path);
@@ -816,6 +871,12 @@ export function fileSkeleton(
   const lines = text.length === 0 ? [] : text.split("\n");
   const stale =
     source !== null && meta !== null && meta.file_hash !== `wy:${Bun.hash(source).toString(16)}`;
+  const isRust = meta?.lang === "rust";
+  const rust = isRust && source !== null && !stale && defs.length > 0 ? await rustSkeletonSites(text) : undefined;
+  const siteOf = (d: IndexedDef): RustSkeletonSite | undefined => rust?.sites.get(`${d.spanStart}:${d.name}`);
+  if (rust !== undefined) {
+    defs.sort((a, b) => a.spanStart - b.spanStart || (siteOf(a)?.column ?? 0) - (siteOf(b)?.column ?? 0));
+  }
 
   // Вложенность — по включению спанов: определение внутри чужого спана
   // печатается со сдвигом, и класс перестаёт выглядеть плоским списком
@@ -824,14 +885,16 @@ export function fileSkeleton(
   const entries: SkeletonEntry[] = [];
   for (const d of defs) {
     while (stack.length > 0 && stack[stack.length - 1]!.spanEnd < d.spanStart) stack.pop();
-    const signature = source === null ? "" : signatureAt(lines, d.spanStart, d.spanEnd);
+    const site = siteOf(d);
+    const signature = isRust ? site?.signature ?? "" : source === null ? "" : signatureAt(lines, d.spanStart, d.spanEnd);
     entries.push({
       name: d.name,
       kind: d.kind,
       spanStart: d.spanStart,
       spanEnd: d.spanEnd,
-      exported: d.exported || signature.startsWith("export "),
-      nesting: stack.length,
+      exported: d.exported || signature.startsWith("export ") ||
+        (isRust && /^pub(?:\s|\()/.test(signature)),
+      nesting: site?.nesting ?? stack.length,
       signature,
     });
     stack.push(d);
@@ -849,6 +912,7 @@ export function fileSkeleton(
     skeletonBytes,
     onDisk: source !== null,
     stale,
+    signatureWarning: rust?.warning,
     tookMs: performance.now() - t0,
   };
 }

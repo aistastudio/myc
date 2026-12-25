@@ -3,10 +3,8 @@
  *
  * ПОЧЕМУ ИХ НЕТ В ПАКЕТЕ. Все 36 грамматик `tree-sitter-wasms` весят 49 МБ
  * при пакете 12.15 МБ распакованного — вчетверо больше самого продукта ради
- * языков, которых у конкретного репозитория нет. Даже наши шесть
- * (typescript 2.23 МиБ, tsx 2.30, javascript 632 КиБ, python 465 КиБ,
- * c_sharp 3.79 МиБ, java 420 КиБ = 9.81 МиБ) — это больше половины пакета
- * за то, что python-проекту не нужно вовсе.
+ * языков, которых у конкретного репозитория нет. Даже один C# занимает
+ * 3.79 МиБ, а Rust — 800 КиБ.
  * Поэтому грамматика приезжает тогда, когда встретился её язык.
  *
  * РАНТАЙМ — ДРУГОЕ ДЕЛО, И ЕГО РЕШЕНИЕ ОБРАТНОЕ. `tree-sitter.wasm`
@@ -51,10 +49,10 @@ import { PINNED_TREE_SITTER } from "./treesitter_pin.ts";
  * грамматика» до того, как решит платить за рантайм. `symbols.ts` тип
  * реэкспортирует, поэтому у потребителей ничего не меняется.
  */
-export type LangId = "ts" | "tsx" | "js" | "jsx" | "py" | "cs" | "java";
+export type LangId = "ts" | "tsx" | "js" | "jsx" | "py" | "cs" | "java" | "rust";
 
 /** Имя грамматики в `tree-sitter-wasms` (без префикса и расширения). */
-export type GrammarName = "typescript" | "tsx" | "javascript" | "python" | "c_sharp" | "java";
+export type GrammarName = "typescript" | "tsx" | "javascript" | "python" | "c_sharp" | "java" | "rust";
 
 export interface GrammarSpec {
   readonly name: GrammarName;
@@ -96,7 +94,7 @@ function spec(
 /**
  * КАТАЛОГ РОВНО ТЕХ ГРАММАТИК, КОТОРЫЕ МЫ УМЕЕМ РАЗБИРАТЬ. В
  * `tree-sitter-wasms` их 36, и соблазн перечислить все велик — но правила
- * «какой узел считать определением» есть только для этих шести
+ * «какой узел считать определением» есть только для языков из каталога
  * (`LANG_RULES` в `symbols.ts`). Строка каталога для go означала бы команду
  * `myc code fetch go`, которая скачает 231 КиБ и не даст ни одного символа:
  * обещание, которого мы не держим. Языки добавляются парой — правило и
@@ -142,6 +140,12 @@ export const GRAMMARS: Readonly<Record<GrammarName, GrammarSpec>> = {
     "637aac4415fb39a211a4f4292d63c66b5ce9c32fa2cd35464af4f681d91b9a1f",
     430_239,
     ["java"],
+  ),
+  rust: spec(
+    "rust",
+    "4409921a70d0aa5bec7d1d7ce809a557a8ee1cf6ace901e3ac6a76e62cfea903",
+    818_756,
+    ["rust"],
   ),
 };
 
@@ -234,7 +238,7 @@ export function grammarSearchPath(env: NodeJS.ProcessEnv = process.env): string[
 
 /**
  * Каталоги, где ищется рантайм `tree-sitter.wasm`: явное указание,
- * `vendor/tree-sitter` в пакете, node_modules разработчика. Кеша здесь нет
+ * `vendor/tree-sitter` в пакете, каталог бинаря, node_modules разработчика. Кеша здесь нет
  * СОЗНАТЕЛЬНО — рантайм едет в пакете и качать его нечем и незачем.
  */
 export function runtimeSearchPath(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -245,6 +249,7 @@ export function runtimeSearchPath(env: NodeJS.ProcessEnv = process.env): string[
   const dirs: string[] = [];
   const vendor = vendorDir("tree-sitter");
   if (vendor !== null) dirs.push(vendor);
+  dirs.push(dirname(process.execPath));
   try {
     const pkgJson = Bun.resolveSync(
       "web-tree-sitter/package.json",

@@ -410,7 +410,7 @@ export async function run(
   // в вывод и никогда не бросает. До точек возврата без обработчика
   // (--version, --help, usage-ошибки) выполнение сюда не доходит — их
   // латентность не тронута.
-  if (result.ok && !CHEAP_FOR_DRAIN.has(cmd)) {
+  if (result.ok && !CHEAP_FOR_DRAIN.has(cmd) && !(cmd === "init" && flags["plan"] === true)) {
     // Импорт ДИНАМИЧЕСКИЙ, и это не стиль, а бюджет холодного старта (И1).
     // drain.ts тянет @myc/store-sqlite и половину commands/ (absorb,
     // retrieve, store); статический импорт заставлял КАЖДЫЙ запуск, включая

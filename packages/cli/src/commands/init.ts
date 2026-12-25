@@ -57,6 +57,7 @@ import {
 } from "@myc/code-intel";
 import { ExitCode } from "../exit.ts";
 import { CLI_VERSION } from "../index.ts";
+import { DEFAULT_MODEL_ID, isModelPresent } from "@myc/embed";
 import { maybeSpawnUpdateCheck, updateCheckMode, updateNoticeFor } from "../update-check.ts";
 import type { Command, CommandContext, CommandFailure, CommandResult } from "../registry.ts";
 import {
@@ -78,6 +79,7 @@ import {
 import { findWorktreeLink, type WorktreeLink } from "./wsfind.ts";
 import { ensureMycGitignore } from "../myc-gitignore.ts";
 import { applyWizardPlan, maybeRunWizard, type WizardApplied, type WizardPlan } from "./init-wizard.ts";
+import { INIT_SETUP_FLAGS, inspectSetup, renderSetup, setupFromFlags } from "./init-setup.ts";
 
 // bun:sqlite Database напрямую, без vec0-рантайма CliDriver (store.ts) и без
 // GraphStore: init только создаёт файл, накатывает миграции и пишет пару
@@ -432,6 +434,7 @@ interface InitData {
   idempotent: boolean;
   /** Что сделал мастер после создания (только при запуске мастера). */
   wizard?: Pick<WizardApplied, "applied" | "next">;
+  embeddings_ready?: boolean;
   /**
    * Конфиг приехал из git, базы не было — `init` поднял только её. Не
    * `idempotent` (что-то создали) и не «создан с нуля» (личность не наша).
@@ -518,7 +521,7 @@ function renderInitHuman(raw: unknown): string {
     lines.push(
       `myc ${version} · .myc already exists (slug=${d.slug}, schema v${d.db.schemaVersion ?? "?"}, ${n})`,
     );
-    lines.push("nothing changed. to recreate: myc init --force (deletes the local database)");
+    if (d.wizard === undefined) lines.push("nothing changed. to recreate: myc init --force (deletes the local database)");
     if (d.worktree !== undefined) lines.push(worktreeLine(d.worktree, true));
     lines.push(codeIntelLine(d.code_intel));
     lines.push(personalLine(d.personal));
@@ -543,7 +546,7 @@ function renderInitHuman(raw: unknown): string {
     lines.push("next:");
     lines.push(`  ${d.next}`);
     lines.push("");
-    lines.push(`done in ${d.took_ms} ms · ${networkClaim()}`);
+    lines.push(`done in ${d.took_ms} ms${d.wizard === undefined ? ` · ${networkClaim()}` : ""}`);
     return `${lines.join("\n")}\n`;
   }
 
@@ -564,10 +567,9 @@ function renderInitHuman(raw: unknown): string {
   }
   lines.push(`  · graft                ${d.graft ? "found" : "not found"}`);
   lines.push(codeIntelLine(d.code_intel));
-  lines.push(
-    "  · embeddings           not downloaded — the model is a separate command, `myc models fetch`; " +
-      "tasks work without it (BM25)",
-  );
+  lines.push(d.embeddings_ready
+    ? `  ✓ embeddings           ${DEFAULT_MODEL_ID} installed`
+    : "  · embeddings           not downloaded — use `myc models fetch`; tasks work without it (BM25)");
   lines.push(personalLine(d.personal));
   if (!d.git.isGit) {
     lines.push("  ! not a git repo       code anchors will have no blob_hash");
@@ -577,7 +579,7 @@ function renderInitHuman(raw: unknown): string {
   lines.push("next:");
   lines.push(`  ${d.next}`);
   lines.push("");
-  lines.push(`done in ${d.took_ms} ms · ${networkClaim()}`);
+  lines.push(`done in ${d.took_ms} ms${d.wizard === undefined ? ` · ${networkClaim()}` : ""}`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -702,6 +704,7 @@ export function createInitCommand(): Command {
     summary: "create a workspace: .myc/ with sqlite db, migrations, site_id, slug",
     flags: [
       { name: "slug", value: "string", description: "workspace slug (default: from directory name)" },
+      ...INIT_SETUP_FLAGS,
       {
         name: "interactive",
         description:
@@ -725,13 +728,14 @@ export function createInitCommand(): Command {
       "On a TTY, init first opens a short setup wizard — slug, code intelligence, the " +
       "embedding model, a team server, harnesses for MCP — and downloads or wires only " +
       "what you pick there. Without a terminal (agents, scripts, --json) it stays the " +
-      "zero-question command it always was, and --interactive runs the wizard for " +
-      "scripts. No network call of its own: the update check is off by default " +
+      "zero-question command it always was. Agents can inspect choices with `myc --json init --plan`, " +
+      "ask the user, and apply the choices with `--grammars`, `--agents` and `--embed-model`. " +
+      "The terminal wizard also accepts answers on stdin with --interactive. The update check is off by default " +
       "(MYC_UPDATE_CHECK=1 turns it on, and even then it runs as a detached process this " +
       "command never waits for). Autodetects the git root and slug from the " +
       "directory name; both are shown, never confirmed. Re-running on an existing " +
-      "workspace is a no-op (exit 0) unless --force is given. The embeddings model is " +
-      "not downloaded here — that's `myc models fetch`, and its absence never blocks task work. " +
+      "workspace can apply setup options without recreating the database. Embedding downloads require " +
+      "a model choice, and their absence never blocks task work. " +
       "`--global` targets the personal workspace ~/.myc (S41) instead: it is never created " +
       "silently by a plain `myc init`, only reported. There `--force` erases only what can be " +
       "rebuilt (caches); the memory itself is not in git and nothing restores it, so erasing it " +
@@ -739,19 +743,24 @@ export function createInitCommand(): Command {
       "without a terminal.",
     handler: async (ctx: CommandContext): Promise<CommandResult> => {
       const t0 = performance.now();
+      const planOnly = flagBool(ctx, "plan");
+      const setup = setupFromFlags(ctx);
+      if (setup !== undefined && "ok" in setup) return setup;
 
       // Проверка обновлений: НИЧЕГО не ждём. По умолчанию (режим `manual`)
       // это no-op — ни файла, ни процесса; при MYC_UPDATE_CHECK=1 и кеше
       // старше суток поднимается ОТСОЕДИНЁННЫЙ `myc version --check`, который
       // пишет только в кеш. Латентность init не меняется: spawn без await.
-      maybeSpawnUpdateCheck();
+      if (!planOnly) maybeSpawnUpdateCheck();
 
       // SQLite ниже минимума — отказ ДО создания чего-либо (GitHub issue #1):
       // init на 3.43.2 проходил, а первая же запись в созданный воркспейс
       // падала. Воркспейс, в который нельзя писать, создавать незачем.
       // Ниже рекомендованной — тот же WARN, что у остальных команд.
-      const sqlite = sqliteGate(ctx);
-      if (sqlite !== undefined) return sqlite;
+      if (!planOnly) {
+        const sqlite = sqliteGate(ctx);
+        if (sqlite !== undefined) return sqlite;
+      }
 
       if (flagBool(ctx, "global")) {
         const home = personalHome();
@@ -869,14 +878,20 @@ export function createInitCommand(): Command {
       const rawSlug = ctx.flags["slug"];
       const requestedSlugFlag =
         typeof rawSlug === "string" && /^[a-z][a-z0-9]{1,7}$/.test(rawSlug) ? rawSlug : undefined;
-      const priorSlug = readConfigSlug(mycDir) ?? readDbSlug(dbPath);
       const hadDb = existsSync(dbPath);
+      const configSlug = readConfigSlug(mycDir);
+      if (planOnly) {
+        const suggestedSlug = requestedSlugFlag ?? configSlug ?? slugify(basename(workspaceDir));
+        const data = await inspectSetup(workspaceDir, suggestedSlug, hadDb);
+        return { ok: true, data, meta: { took_ms: Math.round(performance.now() - t0) } };
+      }
+      const priorSlug = configSlug ?? readDbSlug(dbPath);
 
       // Мастер (только терминал или --interactive): вопросы ДО вычисления
       // слага, потому что ответы мастера — и есть входные init. Флаг слага
       // сильнее вопроса: при заданном --slug вопрос о слаге не задаётся.
       const tomlPath = join(mycDir, "workspace.toml");
-      const plan: WizardPlan | undefined = await maybeRunWizard(ctx, {
+      const plan: WizardPlan | undefined = setup ?? await maybeRunWizard(ctx, {
         priorSlug,
         hadDb,
         workspaceDir,
@@ -977,6 +992,8 @@ export function createInitCommand(): Command {
         );
       }
 
+      const wizFinal = plan === undefined ? undefined : await applyWizardPlan(ctx, plan, { mycDir });
+      for (const w of wizFinal?.warnings ?? []) ctx.warn(w.code, w.msg);
       const graft = detectGraft(workspaceDir);
       const ci = codeIntelOf(workspaceDir);
       // Отдельного WARN «graft не найден» нет (memory-bn4cs836df52): graft
@@ -985,17 +1002,13 @@ export function createInitCommand(): Command {
       // недоступны, — а builtin на них отвечает. Всё, что про код-интеллект
       // действительно не в порядке, говорит `warnCodeIntel` кодами выбора.
       warnCodeIntel(ctx, ci);
-      ctx.warn(
-        "degraded.embeddings",
-        "embedding model not downloaded — recall falls back to BM25 until `myc models fetch`",
-      );
+      const embeddingsReady = await isModelPresent(DEFAULT_MODEL_ID);
+      if (!embeddingsReady) {
+        ctx.warn("degraded.embeddings", "embedding model not downloaded — recall falls back to BM25 until `myc models fetch`");
+      }
       if (gitRoot === undefined) {
         ctx.warn("degraded.git", "not a git repository — code anchors will have no blob_hash");
       }
-
-      const wizFinal =
-        plan !== undefined ? await applyWizardPlan(ctx, plan, { mycDir }) : undefined;
-      for (const w of wizFinal?.warnings ?? []) ctx.warn(w.code, w.msg);
 
       const data: InitData = {
         dir: workspaceDir,
@@ -1005,6 +1018,7 @@ export function createInitCommand(): Command {
         code_intel: ciData(ci),
         idempotent: false,
         adopted,
+        embeddings_ready: embeddingsReady,
         ...(wizFinal !== undefined
           ? { wizard: { applied: wizFinal.applied, next: wizFinal.next } }
           : {}),
@@ -1020,6 +1034,9 @@ export function createInitCommand(): Command {
       return { ok: true, data, meta: { took_ms: data.took_ms, idempotent: false } };
     },
     renderHuman: (raw, _ctx) => {
+      if (typeof raw === "object" && raw !== null && "setup_plan" in raw) {
+        return renderSetup(raw as Awaited<ReturnType<typeof inspectSetup>>);
+      }
       const body =
         typeof raw === "object" && raw !== null && "git" in (raw as object)
           ? renderInitHuman(raw)

@@ -33,7 +33,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
-import { BUILD_ARGS, buildBinary } from "../../../scripts/build.ts";
+import { BUILD_ARGS, buildBinary, recipeArgs } from "../../../scripts/build.ts";
 import { PARSE_POOL_MIN_FILES } from "./code_index.ts";
 import {
   PARSE_WORKER_ENTRY_NAMING,
@@ -135,14 +135,26 @@ describe("собранный бинарь: пул разбора", () => {
     expect(defsCount()).toBe(FILES * 3);
   }, 120_000);
 
-  test("мутация: вход воркера снова ищется по import.meta.url — бинарь падает", async () => {
-    // Это ровно тот дефект, что жил в продукте: `bun build --compile` воркеров
-    // не вшивает, и URL из import.meta ведёт на .ts сборочной машины.
-    resetIndex();
-    const run = await myc(["code", "index"], { MYC_PARSE_POOL_MUTATION: "entry-from-source" });
-    expect(run.code).not.toBe(0);
-    expect(run.out).toContain("parse worker");
-    expect(run.out).toContain("web-tree-sitter");
+  test("выбор воркера в бинаре не зависит от доступности исходников сборщика", () => {
+    const source = join(BIN_DIR, "worker-entry.ts");
+    const probe = join(BIN_DIR, "worker-entry");
+    writeFileSync(source, `import { parseWorkerEntry } from ${JSON.stringify(join(import.meta.dir, "code_index.ts"))};\n` +
+      "console.log(parseWorkerEntry());\n");
+    const args = recipeArgs(probe);
+    const entry = args.indexOf("packages/cli/src/main.ts");
+    expect(entry).toBeGreaterThan(0);
+    args[entry] = source;
+    const built = Bun.spawnSync(args, { cwd: join(import.meta.dir, "../../..") });
+    expect(built.stderr.toString(), built.stderr.toString()).not.toContain("error:");
+    expect(built.exitCode).toBe(0);
+    // Проверяем выбранный путь. На машине сборщика исходный воркер тоже может запуститься.
+    const resolveEntry = (mutation: string): string => {
+      const run = Bun.spawnSync([probe], { cwd: dir, env: { ...process.env, MYC_PARSE_POOL_MUTATION: mutation } });
+      expect(run.exitCode).toBe(0);
+      return run.stdout.toString().trim();
+    };
+    expect(resolveEntry("none")).toBe(PARSE_WORKER_IN_BINARY);
+    expect(resolveEntry("entry-from-source")).toMatch(/^file:.*\/code_index_worker\.ts$/);
   }, 120_000);
 
   test("мутация: каталоги wasm ищутся в воркере — бинарь падает", async () => {

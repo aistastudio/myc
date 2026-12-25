@@ -244,8 +244,8 @@ describe("refsWithin: спан символа, а не только его со�
 });
 
 describe("скелет файла: API дешевле файла, и на сколько — числом", () => {
-  test("объявления с видом, спаном и сигнатурой", () => {
-    const sk = fileSkeleton(db, "r", "src/chain.ts", dir);
+  test("объявления с видом, спаном и сигнатурой", async () => {
+    const sk = await fileSkeleton(db, "r", "src/chain.ts", dir);
     expect(sk.entries.map((e) => e.name)).toEqual(["leaf", "mid", "top"]);
     expect(sk.entries[0]!.signature).toBe("export function leaf(n: number): number");
     expect(sk.entries[0]!.spanStart).toBe(1);
@@ -254,8 +254,8 @@ describe("скелет файла: API дешевле файла, и на ско
     expect(sk.stale).toBe(false);
   });
 
-  test("вложенность видна: метод класса не равен функции модуля", () => {
-    const sk = fileSkeleton(db, "r", "src/twins.ts", dir);
+  test("вложенность видна: метод класса не равен функции модуля", async () => {
+    const sk = await fileSkeleton(db, "r", "src/twins.ts", dir);
     const byName = new Map(sk.entries.map((e) => [e.name, e]));
     expect(byName.get("Left")!.nesting).toBe(0);
     expect(byName.get("shut")!.nesting).toBe(0);
@@ -272,22 +272,22 @@ describe("скелет файла: API дешевле файла, и на ско
         `export function fat2(n: number): number {\n${body}\n  return n;\n}\n`,
     );
     await runCodeIndex(db, { repoId: "r", root: dir, now: Date.now() + 2000 });
-    const sk = fileSkeleton(db, "r", "src/fat.ts", dir);
+    const sk = await fileSkeleton(db, "r", "src/fat.ts", dir);
     expect(sk.entries.map((e) => e.name)).toEqual(["fat", "fat2"]);
     expect(sk.skeletonBytes).toBeGreaterThan(0);
     // Не «меньше», а «меньше в разы»: разница ради которой команда есть.
     expect(sk.fileBytes / sk.skeletonBytes).toBeGreaterThan(10);
   });
 
-  test("файл разошёлся с индексом — это сказано, а не сглажено", () => {
+  test("файл разошёлся с индексом — это сказано, а не сглажено", async () => {
     writeFileSync(join(dir, "src", "chain.ts"), `// правка мимо индекса\n${CHAIN}`);
-    const sk = fileSkeleton(db, "r", "src/chain.ts", dir);
+    const sk = await fileSkeleton(db, "r", "src/chain.ts", dir);
     expect(sk.stale).toBe(true);
   });
 
-  test("файла нет на диске: спаны из индекса, сигнатур нет", () => {
+  test("файла нет на диске: спаны из индекса, сигнатур нет", async () => {
     rmSync(join(dir, "src", "chain.ts"));
-    const sk = fileSkeleton(db, "r", "src/chain.ts", dir);
+    const sk = await fileSkeleton(db, "r", "src/chain.ts", dir);
     expect(sk.onDisk).toBe(false);
     expect(sk.entries.length).toBeGreaterThan(0);
     expect(sk.entries.every((e) => e.signature === "")).toBe(true);

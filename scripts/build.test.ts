@@ -34,6 +34,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUILD_ARGS, NODE_ENV_DEFINE, buildBinary, recipeArgs, smokeBinary } from "./build.ts";
+import { RUNTIME_WASM } from "../packages/code-intel/src/grammars.ts";
 import { BUNDLED_SQLITE_FILE } from "../packages/store-sqlite/src/runtime.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -129,11 +130,11 @@ describe("п. 3: смоук ловит бинарь без фона, и сбор
     const ok = await buildBinary({ quiet: true, outfile: target });
     expect(ok.binary).toBe(target);
     expect(statSync(target).size).toBeGreaterThan(1_000_000);
-    // Зелёная сборка кладёт рядом свою SQLite (issue #1), если она собрана:
-    // скомпилированный myc ищет её в своём каталоге.
+    // Зелёная сборка кладёт рядом рантайм tree-sitter и свою SQLite, если она собрана.
     const bundled = join(import.meta.dir, "..", "packages", "store-sqlite", "vendor", "sqlite", BUNDLED_SQLITE_FILE);
-    const companion = process.platform === "darwin" && existsSync(bundled);
-    expect(readdirSync(dir).sort()).toEqual(companion ? [BUNDLED_SQLITE_FILE, "myc"].sort() : ["myc"]);
+    const files = ["myc", RUNTIME_WASM];
+    if (process.platform === "darwin" && existsSync(bundled)) files.push(BUNDLED_SQLITE_FILE);
+    expect(readdirSync(dir).sort()).toEqual(files.sort());
     expect((await spawnOk([target, "--version"], withNodeEnv(undefined), tmp)).trim()).toStartWith("myc ");
   }, 300_000);
 });

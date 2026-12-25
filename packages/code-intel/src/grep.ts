@@ -304,6 +304,10 @@ export function grepCode(
   const maxBytes = Math.max(1, Math.floor(opts.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES));
   const maxLine = Math.max(20, Math.floor(opts.maxLineChars ?? DEFAULT_MAX_LINE_CHARS));
   const wanted = opts.langs === undefined || opts.langs.length === 0 ? null : new Set(opts.langs);
+  if (wanted?.has("rs") || wanted?.has("rust")) {
+    wanted.add("rs"); // метка .rs в индексах, собранных до поддержки Rust
+    wanted.add("rust");
+  }
   const scopes = opts.scopes === undefined || opts.scopes.length === 0 ? null : opts.scopes;
   const needle = opts.ignoreCase === true ? literal.toLowerCase() : literal;
 

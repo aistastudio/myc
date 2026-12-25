@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import { cliTestEnv } from "@myc/core";
+import { RUNTIME_WASM } from "../packages/code-intel/src/grammars.ts";
 import {
   PARSE_WORKER_ENTRY_NAMING,
   PARSE_WORKER_SOURCE,
@@ -118,6 +119,11 @@ export interface BuildOptions {
   readonly smokeEnv?: Readonly<Record<string, string>>;
 }
 
+export function treeSitterRuntimeFile(): string {
+  const pkg = Bun.resolveSync("web-tree-sitter/package.json", join(ROOT, "packages", "code-intel"));
+  return join(dirname(pkg), RUNTIME_WASM);
+}
+
 /**
  * Собрать, проверить смоуком и только потом поставить на место.
  *
@@ -145,19 +151,28 @@ export async function buildBinary(opts: BuildOptions = {}): Promise<SmokeReport>
     // будет жить. Нет библиотеки (Linux, не собрана `scripts/build-sqlite.ts`)
     // — бинарь выбирает сам: Homebrew, системную, или откажет вслух.
     const bundled = join(ROOT, "packages", "store-sqlite", "vendor", "sqlite", BUNDLED_SQLITE_FILE);
-    const companion = join(dirname(outfile), BUNDLED_SQLITE_FILE);
-    let placedCompanion = false;
-    if (process.platform === "darwin" && existsSync(bundled)) {
-      placedCompanion = !existsSync(companion);
-      copyFileSync(bundled, companion);
-    }
+    const resources = [treeSitterRuntimeFile()];
+    if (process.platform === "darwin" && existsSync(bundled)) resources.push(bundled);
+    const placedCompanions: string[] = [];
     let smoke: SmokeReport;
     try {
+      for (const resource of resources) {
+        const companion = join(dirname(outfile), basename(resource));
+        const resourceStaging = `${staging}.${basename(resource)}`;
+        const existed = existsSync(companion);
+        try {
+          copyFileSync(resource, resourceStaging);
+          await rename(resourceStaging, companion);
+          if (!existed) placedCompanions.push(companion);
+        } finally {
+          await rm(resourceStaging, { force: true });
+        }
+      }
       smoke = await smokeBinary(staging, opts.smokeEnv);
     } catch (e) {
       // Красная сборка не оставляет рядом с целью ничего нового — и
-      // библиотеку тоже, если её положила она.
-      if (placedCompanion) await rm(companion, { force: true });
+      // рантаймы тоже, если их положила она.
+      for (const companion of placedCompanions) await rm(companion, { force: true });
       throw new Error(`сборка ${outfile} красная, артефакт не заменён. ${e instanceof Error ? e.message : String(e)}`);
     }
     await rename(staging, outfile);

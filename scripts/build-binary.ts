@@ -22,6 +22,7 @@
  *
  * ЧТО ВЕЗЁТ ПЛАТФОРМЕННЫЙ ПАКЕТ
  *   bin/myc(.exe)   — bun runtime + весь myc одним файлом (bun build --compile)
+ *   bin/tree-sitter.wasm — рантайм индекса кода, загружается рядом с myc
  *   vendor/ort/     — .wasm ONNX: грузится с диска, лаунчер выставляет MYC_ORT_WASM_DIR
  *   vendor/sqlite/  — только macOS: своя SQLite (3.43 системной недостаточно),
  *                     лаунчер выставляет MYC_SQLITE
@@ -33,10 +34,10 @@
 import { spawnSync } from "node:child_process";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { BUNDLED_SQLITE_FILE } from "../packages/store-sqlite/src/runtime.ts";
 import { BUNDLED_SQLITE_OUT_DIR } from "../packages/store-sqlite/src/bundled-sqlite.ts";
-import { recipeArgs } from "./build.ts";
+import { recipeArgs, treeSitterRuntimeFile } from "./build.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const VERSION = JSON.parse(await readFile(join(ROOT, "packages/cli/package.json"), "utf8")).version as string;
@@ -71,6 +72,7 @@ async function main(): Promise<void> {
   // macOS без своей SQLite — пакет, который молча пишет в системную 3.43.2:
   // ровно тот дефект, ради которого своя SQLite и собирается.
   const sqliteLib = join(BUNDLED_SQLITE_OUT_DIR, BUNDLED_SQLITE_FILE);
+  const treeSitter = treeSitterRuntimeFile();
   for (const t of TARGETS) {
     if (t.sqlite && !existsSync(sqliteLib)) {
       throw new Error(`нет ${sqliteLib}: сначала bun scripts/build-sqlite.ts`);
@@ -99,6 +101,7 @@ async function main(): Promise<void> {
     // проекта ровно так, как подхватывала его старая сборка.
     process.stdout.write(`\n── ${pkgName} (${t.target})\n`);
     run([...recipeArgs(join(dir, "bin", t.bin)), `--target=${t.target}`]);
+    await cp(treeSitter, join(dir, "bin", basename(treeSitter)));
 
     for (const f of ORT_FILES) await cp(join(ORT_DIST, f), join(dir, "vendor", "ort", f));
     if (t.sqlite) {

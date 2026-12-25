@@ -63,7 +63,9 @@ export { PINNED_TREE_SITTER } from "./treesitter_pin.ts";
 export type { LangId } from "./grammars.ts";
 import type { LangId } from "./grammars.ts";
 
-export type DefKind = "function" | "class" | "method" | "type" | "interface" | "enum";
+export type DefKind =
+  | "function" | "class" | "method" | "type" | "interface" | "enum"
+  | "variant" | "module" | "macro" | "constant" | "static";
 
 export interface Def {
   readonly name: string;
@@ -170,6 +172,22 @@ const JAVA_KINDS: Readonly<Record<string, DefKind>> = {
   annotation_type_element_declaration: "method",
 };
 
+const RUST_KINDS: Readonly<Record<string, DefKind>> = {
+  function_item: "function",
+  function_signature_item: "function",
+  struct_item: "type",
+  union_item: "type",
+  enum_item: "enum",
+  enum_variant: "variant",
+  trait_item: "interface",
+  type_item: "type",
+  associated_type: "type",
+  mod_item: "module",
+  macro_definition: "macro",
+  const_item: "constant",
+  static_item: "static",
+};
+
 /** Значения `const x = …`, которые делают объявление определением функции. */
 const JSTS_FUNCTION_VALUES: ReadonlySet<string> = new Set([
   "arrow_function",
@@ -197,6 +215,7 @@ const LANG_RULES: Readonly<Record<LangId, LangRule>> = {
   py: { kinds: PY_KINDS, declarators: false, methodByParent: ["block"] },
   cs: { kinds: CS_KINDS, declarators: false, methodByParent: [] },
   java: { kinds: JAVA_KINDS, declarators: false, methodByParent: [] },
+  rust: { kinds: RUST_KINDS, declarators: false, methodByParent: [] },
 };
 
 /**
@@ -409,6 +428,13 @@ function isMethodByParent(node: TSNode, parents: readonly string[]): boolean {
 export function defAt(node: TSNode, lang: LangId): DefKind | null {
   const rule = LANG_RULES[lang];
   const kind = rule.kinds[node.type];
+  if (lang === "rust" && kind === "function") {
+    const body = node.parent;
+    const item = body?.parent?.type;
+    return body?.type === "declaration_list" && (item === "impl_item" || item === "trait_item")
+      ? "method"
+      : "function";
+  }
   if (kind !== undefined) return isMethodByParent(node, rule.methodByParent) ? "method" : kind;
   if (rule.declarators && node.type === "variable_declarator" && declaratorIsFunction(node)) {
     return "function";
@@ -425,9 +451,8 @@ export function defNameOf(node: TSNode): string | null {
  * Определения файла в порядке появления (обход в глубину, предзаказ).
  *
  * Вложенные определения — свои: `inner` внутри `outer` попадёт в список
- * отдельной строкой, ровно как раньше. Сигнатуры без тела (`declare function`,
- * перегрузки) определениями НЕ становятся: грамматика даёт им отдельный тип
- * узла (`function_signature`), и различать их регекспом больше не нужно.
+ * отдельной строкой, ровно как раньше. У Rust сигнатуры методов trait и
+ * декларации extern тоже именованные объявления и попадают в индекс.
  */
 export function listDefs(source: string, lang: LangId, opts: DefsOptions = {}): Def[] {
   const parser = parserFor(lang);

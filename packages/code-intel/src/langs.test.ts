@@ -324,6 +324,8 @@ describe("langOf", () => {
     expect(langOf("src/App.CS")).toBe("cs");
     expect(langOf("src/Repo.java")).toBe("java");
     expect(langOf("src/Repo.JAVA")).toBe("java");
+    expect(langOf("src/lib.rs")).toBe("rust");
+    expect(langOf("src/lib.RS")).toBe("rust");
     expect(langOf("a.TSX")).toBe("tsx");
     expect(langOf("lib/x.cjs")).toBe("js");
     expect(langOf("docs/r.md")).toBe("md");

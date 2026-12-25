@@ -163,11 +163,11 @@ describe("читатели под видом: только a/, пути без �
     expect(m.clusters.map((c) => c.dir)).toEqual(["src"]);
   });
 
-  test("fileSkeleton по пути части и запасной корень", () => {
-    const sk = fileSkeleton(db, A, "src/core.ts", join(tree, "a"));
+  test("fileSkeleton по пути части и запасной корень", async () => {
+    const sk = await fileSkeleton(db, A, "src/core.ts", join(tree, "a"));
     expect(sk.stale).toBe(false);
     expect(sk.entries.map((e) => e.name)).toEqual(["shared", "onlyInA"]);
-    const gone = fileSkeleton(db, A, "src/core.ts", join(work, "nowhere"), join(tree, "a"));
+    const gone = await fileSkeleton(db, A, "src/core.ts", join(work, "nowhere"), join(tree, "a"));
     expect(gone.onDisk).toBe(true);
   });
 });

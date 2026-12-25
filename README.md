@@ -69,8 +69,8 @@ Install Bun: https://bun.sh
 Installation is one command:
 
 ```bash
-bun install -g @aistastudio/myc   # 5.11 MB compressed, 15.83 MB unpacked, 16 files; no models pulled
-myc --version                     # myc 0.6.7 (schema 1)
+bun install -g @aistastudio/myc   # 5.13 MB compressed, 15.89 MB unpacked, 16 files; no models pulled
+myc --version                     # myc 0.6.8 (schema 1)
 ```
 
 **Windows.** `npm install -g @aistastudio/myc` installs the native x64
@@ -118,6 +118,20 @@ myc doctor                   # schema, counters, hooks — says "don't know" whe
 Full command list: `myc --help`; details of each: `myc <command> --help`.
 
 ## Wiring agents
+
+Ask your coding agent to set up myc in the project. It can run `myc --json init --plan`
+to inspect detected languages, available harnesses and model download sizes, then
+ask for your choices in chat. For example, to set up Rust, Codex and the default
+embedding model, the agent can run:
+
+```bash
+myc --json init --grammars rust --agents codex --embed-model default
+myc code index
+```
+
+Use `--grammars auto` to fetch grammars for the detected languages or `none`
+to skip that choice. `--agents` accepts a comma-separated list or `none`.
+`--embed-model none` skips downloading a model.
 
 `myc wire` writes only its own files in full and merges JSON configs node by
 node with a `.myc.bak` alongside; `CLAUDE.md` is never touched. Running it twice
@@ -247,7 +261,7 @@ and `run`, `statusline --then`, `wire` and `unwire` ask.
 Code intelligence is built in, and it is the same engine the alternatives use:
 tree-sitter, with grammars fetched on demand rather than shipped. Symbols,
 callers and code search work for TypeScript, TSX, JavaScript (js, jsx, mjs,
-cjs), Python, C# and Java — the languages myc has definition rules for. The grammar
+cjs), Python, C#, Java and Rust — the languages myc has definition rules for. The grammar
 package holds 36; a language is added as a pair, a rule and a catalog entry,
 so a grammar that would yield no symbols is never offered. Every other file
 still gets `code grep`, anchors and staleness.
@@ -479,11 +493,8 @@ last-writer-wins over whole records.
 
 **Guards are proved by mutation.** Every refusal and every invariant is
 accompanied by a mutation that removes it; a guard whose removal breaks no test
-is treated as absent. The full suite: 4312 pass / 7 fail / 16 skip
-(`bun test`, 2026-10-18; the orca status-line classifier against the
-installed Orca.app chunks, the federation R3 family that fails on clean main
-too — memory-j4dkmcs2k7y1 — and one or two bench and multiprocess flakes
-under the suite's full parallel load, which always pass on their own).
+is treated as absent. The full suite: 4291 pass / 14 fail / 35 skip
+(`bun test`, 2026-12-25). See the test snapshot and failure names in [measurements.json](site/measurements.json).
 
 ## What myc does
 

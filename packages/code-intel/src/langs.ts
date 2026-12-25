@@ -38,6 +38,7 @@ export const L1_LANGS: ReadonlySet<string> = new Set([
   "py",
   "cs",
   "java",
+  "rust",
 ]);
 
 /** Человекочитаемый список L1 для строк отчёта — один на весь продукт. */
@@ -53,6 +54,7 @@ export const LANG_BY_EXT: ReadonlyMap<string, string> = new Map([
   [".py", "py"],
   [".cs", "cs"],
   [".java", "java"],
+  [".rs", "rust"],
 ]);
 
 /**

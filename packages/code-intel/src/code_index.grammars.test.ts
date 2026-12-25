@@ -13,13 +13,15 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { migrate, migrations } from "@myc/store-sqlite";
 import { drainCodeIndex, scanCodeIndex, type DrainStats } from "./code_index.ts";
 import { GRAMMARS, type GrammarName, findGrammar } from "./grammars.ts";
+import { grepCode } from "./grep.ts";
+import { fileSkeleton } from "./read.ts";
 
 let repo: string;
 let grammarDir: string;
@@ -179,6 +181,99 @@ describe("грамматики нет: файл пропущен, язык на�
     // Индексация поднимается фоном из чужого вызова — сети здесь не место.
     expect(calls).toBe(0);
   });
+});
+
+test("Rust: неизменённый файл из старого L0-индекса разбирается после загрузки грамматики", async () => {
+  stage("typescript");
+  stage("python");
+  const path = "src/lib.rs";
+  const source = `use crate::{util::helper as local_helper, model::Input};
+mod util;
+pub struct Repo<T: Codec> { value: T }
+pub union Data { bytes: u32 }
+pub enum State {
+    Ready,
+}
+pub trait Load {
+    type Output;
+    fn load(&self, input: Input) -> Self::Output;
+}
+impl<T: Codec> Repo<T> {
+    pub(crate) fn load(&self, input: Input) -> State {
+        fn nested() { util::helper::<Input>(); }
+        let Some(binding) = self.value.decode::<Input>(input) else { return State::Ready; };
+        let (left, right) = binding;
+        trace::record!(macro_tokens_are_opaque);
+        nested();
+        State::Ready
+    }
+}
+pub type Count = usize;
+const LIMIT: Count = 5;
+static MARKER: Count = LIMIT;
+macro_rules! record { ($x:expr) => { $x } }
+`;
+  write(path, source);
+  const file = statSync(join(repo, path));
+  db.query(`INSERT INTO code_files (repo_id, path, lang, mtime_ms, size_bytes, file_hash, indexed_at)
+            VALUES ('r', ?1, 'rs', ?2, ?3, ?4, 0)`).run(
+    path, Math.round(file.mtimeMs), file.size, `wy:${Bun.hash(Buffer.from(source)).toString(16)}`,
+  );
+
+  const before = await index();
+  expect(before.missing.map(({ grammar, files }) => [grammar, files])).toEqual([["rust", 1]]);
+  expect(rows("code_files").find((r) => r.path === path)?.lang).toBe("rs");
+  expect(grepCode(db, "r", repo, "fn nested", { langs: ["rust"] }).hits).toBe(1);
+
+  stage("rust");
+  const after = await index();
+  expect(after.missing).toEqual([]);
+  expect(after.parsed).toBe(1);
+  const skeleton = await fileSkeleton(db, "r", path, repo);
+  expect(skeleton.lang).toBe("rust");
+  expect(skeleton.entries.map((d) => [d.name, d.kind])).toEqual([
+    ["util", "module"], ["Repo", "type"], ["Data", "type"], ["State", "enum"],
+    ["Ready", "variant"], ["Load", "interface"], ["Output", "type"], ["load", "method"],
+    ["load", "method"], ["nested", "function"], ["Count", "type"], ["LIMIT", "constant"],
+    ["MARKER", "static"], ["record", "macro"],
+  ]);
+  expect(skeleton.entries.find((d) => d.name === "load" && d.spanStart === 13)).toMatchObject({
+    spanEnd: 20,
+    exported: true,
+    signature: "pub(crate) fn load(&self, input: Input) -> State",
+  });
+
+  const refs = rows("code_ref_sites").filter((r) => r.path === path);
+  expect(refs).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "helper", kind: "import", from_name: "" }),
+    expect.objectContaining({ name: "helper", kind: "call", from_name: "nested" }),
+    expect.objectContaining({ name: "decode", kind: "call", from_name: "load" }),
+    expect.objectContaining({ name: "value", kind: "prop", from_name: "load" }),
+    expect.objectContaining({ name: "record", kind: "call", from_name: "load" }),
+    expect.objectContaining({ name: "Input", kind: "type", from_name: "load" }),
+  ]));
+  const nonReferences = ["local_helper", "left", "right", "macro_tokens_are_opaque"];
+  expect(refs.filter((r) => nonReferences.includes(String(r.name)))).toEqual([]);
+  expect(refs.filter((r) => r.name === "binding").map((r) => r.kind)).toEqual(["read"]);
+  expect(grepCode(db, "r", repo, "fn nested", { langs: ["rs"] }).hits).toBe(1);
+  expect((await index()).parsed).toBe(0);
+});
+
+test("Rust skeleton: сигнатуры и вложенность объявлений на одной строке", async () => {
+  stage("rust");
+  const path = "src/one_line.rs";
+  write(path, "/* π🚀 */ pub trait Save { fn save<T>(&self, input: T) -> Option<T>; " +
+    "fn fallback(&self) { log(); } fn make<const N: usize>(&self) -> Buffer<{ N }>; } pub fn outer() {}\n");
+
+  expect((await index()).parsed).toBe(1);
+  const skeleton = await fileSkeleton(db, "r", path, repo);
+  expect(skeleton.entries.map(({ name, signature, nesting, exported }) => ({ name, signature, nesting, exported }))).toEqual([
+    { name: "Save", signature: "pub trait Save", nesting: 0, exported: true },
+    { name: "save", signature: "fn save<T>(&self, input: T) -> Option<T>", nesting: 1, exported: false },
+    { name: "fallback", signature: "fn fallback(&self)", nesting: 1, exported: false },
+    { name: "make", signature: "fn make<const N: usize>(&self) -> Buffer<{ N }>", nesting: 1, exported: false },
+    { name: "outer", signature: "pub fn outer()", nesting: 0, exported: true },
+  ]);
 });
 
 describe("мутация приёмки", () => {

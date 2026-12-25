@@ -328,8 +328,8 @@ window.MYC_DATA = {
   },
   "package": {
     "command": "bun run pack:npm",
-    "compressed_mb": 5.11,
-    "unpacked_mb": 15.83,
+    "compressed_mb": 5.13,
+    "unpacked_mb": 15.89,
     "files": 16,
     "install_command": "bun install -g @aistastudio/myc",
     "model": {
@@ -339,8 +339,8 @@ window.MYC_DATA = {
       "source": "docs/reports/REPORT-npm-package.md",
       "measured_here": false
     },
-    "version": "0.6.7",
-    "date": "2026-10-18"
+    "version": "0.6.8",
+    "date": "2026-12-25"
   },
   "roadmap": {
     "command": "bun run site/roadmap.ts",
@@ -991,6 +991,12 @@ window.MYC_DATA = {
             "ru": "Java тоже язык с определениями (идентификатор java, грамматика java): классы и record, интерфейсы, перечисления, аннотации-типы, методы и конструкторы. Поля, члены перечислений и лямбды определениями не считаются."
           },
           {
+            "since": "0.6.8",
+            "cmd": "myc code fetch rust",
+            "en": "Index Rust definitions and references, including trait methods and macro calls. The skeleton shows each declaration in a one-line trait with its own signature.",
+            "ru": "Индексирует определения и ссылки Rust, в том числе методы трейтов и вызовы макросов. Скелет показывает отдельную сигнатуру каждого объявления в однострочном трейте."
+          },
+          {
             "since": "0.3.0",
             "cmd": "myc code fetch",
             "en": "Grammars are fetched on demand and checked by sha256; indexing itself never goes to the network, and a language without its grammar is skipped and named.",
@@ -1110,6 +1116,12 @@ window.MYC_DATA = {
             "cmd": "myc wire --agents-md",
             "en": "<code>wire</code> keeps myc's machine files out of git (<code>.myc/.gitignore</code>), and the skill and the AGENTS.md block tell agents about the code tools.",
             "ru": "<code>wire</code> держит машинные файлы myc вне git (<code>.myc/.gitignore</code>), а скилл и блок AGENTS.md рассказывают агентам об инструментах кода."
+          },
+          {
+            "since": "0.6.8",
+            "cmd": "myc --json init --plan",
+            "en": "Agents can inspect the project's languages, harnesses and model choices, ask in chat, and apply the chosen setup without a terminal prompt.",
+            "ru": "Агент может узнать языки проекта, доступные харнесы и модели, спросить о выборе в чате и применить настройки без терминального диалога."
           }
         ]
       },
@@ -1675,17 +1687,17 @@ window.MYC_DATA = {
   },
   "tests": {
     "command": "bun test",
-    "pass": 4312,
-    "fail": 7,
-    "skip": 16,
+    "pass": 4291,
+    "fail": 14,
+    "skip": 35,
     "files": 286,
-    "assertions": 38611,
-    "seconds": 486.73,
-    "sources": "29d3be50dcd78999",
-    "date": "2026-10-18",
-    "myc": "0.6.7",
-    "failing_test": "семейство federation R3 (packages/cli/src/commands/federation.multirepo.test.ts, packages/retrieval/src/federation.test.ts) падает и на чистом main — memory-j4dkmcs2k7y1; классификатор orca > перенос совпадает с установленным кодом orca (окружение: читает чанки установленной Orca.app; в дневных прогонах2026-10-18 также падал тест managed-home-shell-preflight, когда чанк исчезал при обновлении приложения, и флакали бюджеты записи якоря и digest_cache под полной параллельной нагрузкой — поодиночке они зелёные)"
+    "assertions": 38476,
+    "seconds": 777.61,
+    "sources": "108862f754e52dd5",
+    "date": "2026-12-25",
+    "myc": "0.6.8",
+    "failing_test": "(d) цена: лёгкая команда не запускает JS > замер: лёгкая против хука без предфильтра; бюджет prime-хука 30 мс p99. R3: recall из корня видит репозиторные воркспейсы > факт соседнего репозитория найден и помечен именем его воркспейса. R3: recall из корня видит репозиторные воркспейсы > три соседа — три источника, у каждой строки свой. R3: recall из корня видит репозиторные воркспейсы > репозиторий БЕЗ своего воркспейса источником не становится. R3: recall из корня видит репозиторные воркспейсы > из САМОГО репозитория соседей не опрашивают — свой воркспейс один. R3: пропущенный источник назван в выдаче (И2) > потолок отсекает хвост, подвал называет число, имена и причину. R3: ленивость на настоящей ФС > сосед, который НЕ прошёл потолок, не получает WAL-файла — база не открывалась. myc doctor --hooks: проектной проводки здесь нет, пользовательский слой исправен > git worktree с одной пользовательской проводкой: ни одного WARN, строка project layer. myc doctor --hooks: проектной проводки здесь нет, пользовательский слой исправен > вложенный репозиторий без проводки — то же самое. чужая строка (orca) получает те же байты и не держит нашу > молчащая медленная (sleep 3): отрисовка её не ждёт, orca дошла до конца с тем же stdin. myc queue и вложенный run > queue показывает выполняющегося и ждущего; мёртвую запись показывает снятой и вычищает. myc doctor: здоровый воркспейс > непроверенное не называется «ок». И2 — без векторов ничего не теряется и деградация видна > эмбеддера нет: кандидаты становятся relates, узел помечен, myc_health degraded, конверт кричит. классификатор orca > перенос совпадает с установленным кодом orca"
   }
 };
-window.MYC_DATA.verified = { at: "2026-10-18T18:13:42.274Z", assertions: 77 };
-window.MYC_DATA.release = "0.6.7";
+window.MYC_DATA.verified = { at: "2026-12-25T22:31:17.703Z", assertions: 77 };
+window.MYC_DATA.release = "0.6.8";

@@ -9,10 +9,11 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_MODEL_ID } from "@myc/embed";
+import { findGrammar, GRAMMARS } from "@myc/code-intel/grammars";
 import type { CommandContext, CommandResult } from "../registry.ts";
 import {
   applyWizardPlan,
@@ -222,6 +223,19 @@ describe("applyWizardPlan: записывает и зовёт, ничего не
     expect(r.next).toContain("myc ready");
   });
 
+  test("явные языки, модель и харнесс применяются из корня целевого проекта", async () => {
+    const root = mycDir();
+    const dir = join(root, ".myc");
+    const calls: unknown[] = [];
+    const d: WizardDeps = {
+      runModelsFetch: async (c, model) => (calls.push([c.globals.directory, model]), okResult),
+      runCodeFetch: async (c, langs) => (calls.push([c.globals.directory, langs]), okResult),
+      runWire: async (c, flags) => (calls.push([c.globals.directory, flags["agents"]]), okResult),
+    };
+    await applyWizardPlan(ctx(), { embedModel: DEFAULT_MODEL_ID, grammars: ["rust"], agents: ["codex"] }, { mycDir: dir }, d);
+    expect(calls).toEqual([[root, DEFAULT_MODEL_ID], [root, ["rust"]], [root, "codex"]]);
+  });
+
   test("сбой пост-шага — в warnings, applied его не содержит, init не падает", async () => {
     const dir = mycDir();
     const fail: CommandResult = { ok: false, code: "usage.invalid", msg: "нет сети", exit: 2 };
@@ -244,6 +258,51 @@ describe("applyWizardPlan: записывает и зовёт, ничего не
 // ---------------------------------------------------------------------------
 
 const CLI_ENTRY = join(import.meta.dir, "..", "main.ts");
+
+test("agent setup: plan is read-only and init applies the selected Rust grammar and harness", async () => {
+  const root = mycDir();
+  const project = join(root, "project");
+  const cache = join(root, "grammars");
+  mkdirSync(project);
+  mkdirSync(cache);
+  writeFileSync(join(project, "lib.rs"), "pub fn ready() {}\n");
+  writeFileSync(join(project, "tests.py"), "def helper():\n    pass\n");
+  copyFileSync(findGrammar("rust", {})!, join(cache, GRAMMARS.rust.file));
+  const env = { ...spawnEnv(), MYC_HOME: root, MYC_MODELS_DIR: join(root, "models"), MYC_GRAMMARS_DIR: cache, MYC_DRAIN: "0" };
+  const run = async (...flags: string[]) => {
+    const proc = Bun.spawn([process.execPath, CLI_ENTRY, "--json", "init", "project", ...flags], {
+      cwd: root, env, stdout: "pipe", stderr: "pipe",
+    });
+    const [exit, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    return { exit, envelope: JSON.parse(out) };
+  };
+
+  const plan = await run("--plan");
+  expect(plan.exit).toBe(0);
+  expect(plan.envelope.data.detected_languages).toEqual([{ id: "py", files: 1 }, { id: "rust", files: 1 }]);
+  expect(plan.envelope.data.harnesses).toContain("codex");
+  expect(plan.envelope.data.models).toContainEqual(expect.objectContaining({ id: DEFAULT_MODEL_ID, used_by_default: true }));
+  expect(existsSync(join(project, ".myc"))).toBe(false);
+
+  const invalid = await run("--grammars", "rust,unrecognized-language");
+  expect(invalid.envelope.error.code).toBe("usage.setup");
+  expect(existsSync(join(project, ".myc"))).toBe(false);
+
+  const applied = await run("--grammars", "rust", "--grammars", "rs", "--agents", "codex", "--embed-model", "none", "--agents-md");
+  expect(applied.exit).toBe(0);
+  expect(applied.envelope.data.wizard.applied).toEqual(["code grammars: rust,rs", "wired: codex"]);
+  expect(applied.envelope.data.wizard.next).toContain("myc code index");
+  expect(existsSync(join(project, ".myc", "myc.db"))).toBe(true);
+  expect(existsSync(join(project, ".codex", "config.toml"))).toBe(true);
+  expect(existsSync(join(project, "AGENTS.md"))).toBe(true);
+  expect(existsSync(join(cache, GRAMMARS.python.file))).toBe(false);
+
+  unlinkSync(join(project, "tests.py"));
+  const repeated = await run("--grammars", "auto", "--embed-model", "none");
+  expect(repeated.exit).toBe(0);
+  expect(repeated.envelope.data.idempotent).toBe(true);
+  expect(repeated.envelope.data.wizard.applied).toEqual(["code grammars"]);
+}, 15_000);
 
 function spawnEnv(): Record<string, string> {
   return {

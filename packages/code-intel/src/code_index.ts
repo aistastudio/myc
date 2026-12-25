@@ -560,13 +560,20 @@ export async function scanCodeIndex(db: Database, opts: CodeIndexOptions, write 
     }
     const row = ledger.get(path);
     const mtimeMs = Math.round(st.mtimeMs);
+    const lang = langOf(path);
+    // У старых .rs в реестре стоит L0-метка «rs». Переход на L1 требует
+    // разбора даже при совпадении времени, размера и хеша. Новую метку
+    // запишет воркер вместе с символами, в том числе после докачки грамматики.
+    if (row !== undefined && row.lang !== lang && L1_LANGS.has(lang)) {
+      dirtyL1.push({ path, lang });
+      continue;
+    }
     // Уровень 1: без чтения файла. В режиме мутации 2 ("mtime") размера в
     // сверке нет — это и есть «свежесть только по mtime».
     const level1 =
       opts.freshness === "mtime"
         ? row !== undefined && row.mtime_ms === mtimeMs
         : row !== undefined && row.mtime_ms === mtimeMs && row.size_bytes === st.size;
-    const lang = langOf(path);
     if (incremental && level1) {
       unchanged++;
       if (row!.lang !== lang) relabel.push({ path, lang, wasL1: L1_LANGS.has(row!.lang) });
@@ -642,10 +649,7 @@ export async function scanCodeIndex(db: Database, opts: CodeIndexOptions, write 
         delDefs.run(opts.repoId, r.path);
         delRefSites.run(opts.repoId, r.path);
       }
-      // fan_in считается по L1-файлам реестра: файл, ставший L1 без правки,
-      // меняет счёт так же, как файл, переставший им быть.
-      const becameL1 = relabel.some((r) => !r.wasL1 && L1_LANGS.has(r.lang));
-      if (removed.length > 0 || unparsed.length > 0 || becameL1) invalidateRefs(db, opts.repoId);
+      if (removed.length > 0 || unparsed.length > 0) invalidateRefs(db, opts.repoId);
 
       for (const f of dirtyL1) {
         const res = jobs.enqueue(db, CODE_INDEX_JOB_KIND, {

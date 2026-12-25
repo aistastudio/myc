@@ -131,10 +131,10 @@ export function createSkeletonCommand(deps: StoreDeps = realStoreDeps): Command 
         // копия с ним совпадает — показывается ОСНОВНАЯ, и это называется:
         // сигнатуры, нарезанные по чужим спанам из файла ветки, — мусор,
         // а скелет основной копии — правда, пусть и про другую ветку.
-        let sk = fileSkeleton(db, view, path, t.fileRoot, t.fallbackRoot);
+        let sk = await fileSkeleton(db, view, path, t.fileRoot, t.fallbackRoot);
         let readFrom = t.fileRoot;
         if (sk.stale && t.fallbackRoot !== undefined) {
-          const main = fileSkeleton(db, view, path, t.fallbackRoot);
+          const main = await fileSkeleton(db, view, path, t.fallbackRoot);
           if (main.onDisk && !main.stale) {
             sk = main;
             readFrom = t.fallbackRoot;
@@ -145,6 +145,7 @@ export function createSkeletonCommand(deps: StoreDeps = realStoreDeps): Command 
             );
           }
         }
+        if (sk.signatureWarning !== undefined) ctx.warn("skeleton.signature_unavailable", sk.signatureWarning);
         const kindsRaw = flagStr(ctx, "kind");
         const want =
           kindsRaw === undefined || kindsRaw.trim().length === 0

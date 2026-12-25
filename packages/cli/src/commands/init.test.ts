@@ -32,6 +32,7 @@ import { createClaimCommand, createTaskCommand } from "./tasks.ts";
 let dir: string;
 let homeDir: string;
 let registry: Registry;
+let previousModelsDir: string | undefined;
 
 function makeRegistry(): Registry {
   const r = new Registry();
@@ -51,12 +52,16 @@ beforeEach(() => {
   // что MYC_ACTOR: реальный домашний каталог пользователя не трогается.
   homeDir = mkdtempSync(join(tmpdir(), "myc-init-home-"));
   process.env.MYC_HOME = homeDir;
+  previousModelsDir = process.env.MYC_MODELS_DIR;
+  process.env.MYC_MODELS_DIR = join(homeDir, "models");
   registry = makeRegistry();
 });
 
 afterEach(() => {
   delete process.env.MYC_ACTOR;
   delete process.env.MYC_HOME;
+  if (previousModelsDir === undefined) delete process.env.MYC_MODELS_DIR;
+  else process.env.MYC_MODELS_DIR = previousModelsDir;
   rmSync(dir, { recursive: true, force: true });
   rmSync(homeDir, { recursive: true, force: true });
 });
