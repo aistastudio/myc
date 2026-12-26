@@ -302,8 +302,9 @@ describe("детекторы ловят ровно ту ложь, что был�
   test("неполный список языков пойман, полный — нет", () => {
     const old = "ts/tsx/js/jsx";
     const missing = [...L1_LANGS].filter((lang) => !old.split("/").includes(lang));
-    expect(incompleteLists(OLD[0]!)).toEqual([`${old} — нет ${missing.join(",")}`]);
-    expect(incompleteLists(OLD_EN[0]!)).toEqual(["ts/tsx/js/jsx — нет py,cs,java,rust"]);
+    const incomplete = [`${old} — нет ${missing.join(",")}`];
+    expect(incompleteLists(OLD[0]!)).toEqual(incomplete);
+    expect(incompleteLists(OLD_EN[0]!)).toEqual(incomplete);
     expect(incompleteLists(`символы для ${L1_LANGS_LABEL}`)).toEqual([]);
     expect(langLists(`символы для ${L1_LANGS_LABEL}`)).toEqual([L1_LANGS_LABEL]);
     expect(incompleteLists(`symbols for ${L1_LANGS_LABEL}`)).toEqual([]);
