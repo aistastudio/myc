@@ -14,48 +14,11 @@ import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpat
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isSecretName, isSecretPath } from "./secret-paths.ts";
 
-/**
- * Языки уровня L1 (§5): определения разбираются только для них.
- *
- * СПИСОК ЖИВЁТ ЗДЕСЬ, А НЕ В `symbols.ts`, и именно из-за И1: `symbols.ts`
- * тянет `web-tree-sitter`, а этот модуль обязан оставаться дешёвым — его
- * грузит `select.ts` ради одной строки отчёта `init`. Обратной ссылки тоже
- * нет: `symbols.ts` импортирует список ОТСЮДА, а `symbols.test.ts` проверяет,
- * что таблица грамматик покрывает его ровно, без лишних и недостающих. Так
- * два места не разойдутся молча, и ни одно не платит за другое.
- *
- * `py` появился здесь вместе с переходом на tree-sitter: своего парсера
- * python у нас не было и быть не могло, а грамматика есть. `cs` — та же
- * пара: грамматика `c_sharp` уже лежит в закреплённом `tree-sitter-wasms`,
- * правило разбора — в `LANG_RULES`. `java` — тоже: грамматика `java` уже
- * в том же пакете, а правило — там же в `LANG_RULES`.
- */
-export const L1_LANGS: ReadonlySet<string> = new Set([
-  "ts",
-  "tsx",
-  "js",
-  "jsx",
-  "py",
-  "cs",
-  "java",
-  "rust",
-]);
+import { LANG_BY_EXT, LANGUAGE_IDS } from "./language-specs.ts";
 
-/** Человекочитаемый список L1 для строк отчёта — один на весь продукт. */
-export const L1_LANGS_LABEL: string = [...L1_LANGS].join("/");
-
-export const LANG_BY_EXT: ReadonlyMap<string, string> = new Map([
-  [".ts", "ts"],
-  [".tsx", "tsx"],
-  [".js", "js"],
-  [".jsx", "jsx"],
-  [".mjs", "js"],
-  [".cjs", "js"],
-  [".py", "py"],
-  [".cs", "cs"],
-  [".java", "java"],
-  [".rs", "rust"],
-]);
+export { LANG_BY_EXT } from "./language-specs.ts";
+export const L1_LANGS: ReadonlySet<string> = new Set(LANGUAGE_IDS);
+export const L1_LANGS_LABEL = LANGUAGE_IDS.join("/");
 
 /**
  * Каталоги, в которые индекс не входит никогда.

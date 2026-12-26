@@ -163,6 +163,20 @@ describe("читатели под видом: только a/, пути без �
     expect(m.clusters.map((c) => c.dir)).toEqual(["src"]);
   });
 
+  test("поиск с фильтром языка ограничивает кандидатов до отсечения по рангу", async () => {
+    writeFileSync(join(tree, "a", "src", "extra.go"), "package local\nfunc shared() int { return 1 }\n");
+    writeFileSync(join(tree, "a-b", "src", "extra.go"), "package outside\nfunc shared() int { return 2 }\n");
+    await runCodeIndex(db, { repoId: "", root: tree });
+    buildSearchUnits(db, "", tree);
+
+    const result = searchCode(db, A, "shared", { langs: [".GO"], perStage: 1 });
+    expect(result.hits.map(({ path, lang }) => [path, lang])).toEqual([["src/extra.go", "go"]]);
+    expect(result.searched).toEqual({ units: 2, files: 1 });
+    const noRust = searchCode(db, A, "shared", { langs: ["rs"] });
+    expect(noRust.hits).toEqual([]);
+    expect(noRust.corpusEmpty).toBe(false);
+  });
+
   test("fileSkeleton по пути части и запасной корень", async () => {
     const sk = await fileSkeleton(db, A, "src/core.ts", join(tree, "a"));
     expect(sk.stale).toBe(false);

@@ -579,11 +579,12 @@ CREATE INDEX ix_nodes_ready_work_repo ON nodes(
 CREATE TABLE code_files (
   repo_id    TEXT    NOT NULL,
   path       TEXT    NOT NULL,
-  lang       TEXT    NOT NULL,              -- ts|tsx|js|jsx (L1) или расширение без точки (L0)
+  lang       TEXT    NOT NULL,              -- язык из каталога (L1) или расширение без точки (L0)
   mtime_ms   INTEGER NOT NULL,              -- уровень 1: сверка без чтения файла
   size_bytes INTEGER NOT NULL,              -- уровень 1: вторая половина дешёвой сверки
   file_hash  TEXT    NOT NULL,              -- уровень 2: wyhash64 содержимого, 'wy:'+hex
   indexed_at INTEGER NOT NULL,              -- когда воркер записал эту строку и дефсы
+  syntax_key TEXT    NOT NULL DEFAULT '',   -- ревизия разбора и хеш файла для повторной индексации
   PRIMARY KEY (repo_id, path)
 ) WITHOUT ROWID;
 

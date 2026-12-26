@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { DEFAULT_MODEL_ID, isModelPresent, MODELS } from "@myc/embed";
-import { GRAMMAR_BY_LANG, GRAMMARS, grammarStates } from "@myc/code-intel/grammars";
+import { grammarStates, resolveGrammarName } from "@myc/code-intel/grammars";
 import { langOf, L1_LANGS, listFiles } from "@myc/code-intel/langs";
 import { HARNESSES } from "@myc/swarm";
 import { ExitCode } from "../exit.ts";
@@ -43,7 +43,7 @@ export function setupFromFlags(ctx: CommandContext): WizardPlan | CommandFailure
   const grammars = rawGrammars === "auto" ? true
     : rawGrammars === undefined || rawGrammars === "none" ? undefined : choices(rawGrammars);
   if (Array.isArray(grammars) && (grammars.length === 0 || grammars.some((id) =>
-    id !== "rs" && !Object.hasOwn(GRAMMAR_BY_LANG, id) && !Object.hasOwn(GRAMMARS, id)))) {
+    resolveGrammarName(id) === undefined))) {
     return invalid(`invalid --grammars value "${rawGrammars}"`);
   }
 

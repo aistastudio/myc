@@ -7,6 +7,7 @@ import { parseArgv, peekCommandName, type ParseResult } from "./parse.ts";
 import {
   defaultRegistry,
   Registry,
+  type Command,
   type CommandContext,
   type CommandFailure,
   type CommandResult,
@@ -28,6 +29,7 @@ export type RunResult = {
   /** строка или ленивый Iterable строк — стриминг --ndjson без буферизации */
   stdout: string | Iterable<string>;
   stderr?: string;
+  human?: string;
 };
 
 export type RunOptions = {
@@ -35,6 +37,8 @@ export type RunOptions = {
   /** stdout является TTY; только тогда разрешён цвет */
   tty?: boolean;
   env?: Record<string, string | undefined>;
+  /** Include the human rendering of the same result alongside the JSON envelope. */
+  includeHumanOutput?: boolean;
 };
 
 function flagTrue(parsed: ParseResult, name: string): boolean {
@@ -428,11 +432,17 @@ export async function run(
       : ExitCode.OK;
 
   if (globals.json) {
+    let human: string | undefined;
+    if (result.ok && options.includeHumanOutput) {
+      const output = renderSuccessHuman(command, { ...ctx, globals: { ...globals, json: false } }, result.data).stdout;
+      human = typeof output === "string" ? output : [...output].join("");
+    }
     return {
       code,
       stdout: result.ok
         ? envelopeLine(okEnvelope(cmd, result.data, result.meta, diagnostics))
         : failureEnvelopeLine(cmd, result, diagnostics),
+      ...(human !== undefined ? { human } : {}),
     };
   }
 
@@ -463,10 +473,15 @@ export async function run(
     };
   }
 
+  return { code, ...renderSuccessHuman(command, ctx, result.data) };
+}
+
+function renderSuccessHuman(command: Command, ctx: CommandContext, data: unknown): Pick<RunResult, "stdout" | "stderr"> {
+  const { diagnostics, globals } = ctx;
   const warnBlock = renderWarnLines(diagnostics, globals.color);
   const rendered = command.renderHuman
-    ? command.renderHuman(result.data, ctx)
-    : renderDataHuman(result.data, globals.color);
+    ? command.renderHuman(data, ctx)
+    : renderDataHuman(data, globals.color);
 
   // Машинный stdout: его читает не человек, а хук агента — и читает ЦЕЛИКОМ,
   // как один JSON-документ. Строка WARN, приклеенная следом, ломает разбор, и
@@ -480,7 +495,7 @@ export async function run(
   const warnStderr = machineStdout && warnBlock.length > 0 ? { stderr: warnBlock } : {};
 
   if (typeof rendered === "string") {
-    return { code, stdout: (globals.quiet ? "" : rendered) + stdoutWarn, ...warnStderr };
+    return { stdout: (globals.quiet ? "" : rendered) + stdoutWarn, ...warnStderr };
   }
 
   const dataChunks = globals.quiet ? [] : rendered;
@@ -488,7 +503,7 @@ export async function run(
     yield* dataChunks;
     yield stdoutWarn;
   }
-  return { code, stdout: chunks(), ...warnStderr };
+  return { stdout: chunks(), ...warnStderr };
 }
 
 // ---------------------------------------------------------------------------

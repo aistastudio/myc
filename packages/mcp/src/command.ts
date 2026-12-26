@@ -66,13 +66,13 @@ async function buildInstructions(runCli: (argv: readonly string[]) => Promise<Cl
 function makeRunCli(
   registry: Registry | undefined,
   globals: { directory?: string | undefined; db?: string | undefined },
-): (argv: readonly string[]) => Promise<CliOutcome> {
+): (argv: readonly string[], includeHumanOutput?: boolean) => Promise<CliOutcome> {
   // -C/--db внешнего вызова наследуется всеми туловыми прогонами — иначе
   // `myc -C /proj mcp` обслуживал бы чужой cwd
   const prefix: string[] = [];
   if (globals.directory !== undefined) prefix.push("-C", globals.directory);
   if (globals.db !== undefined) prefix.push("--db", globals.db);
-  return async (argv) => {
+  return async (argv, includeHumanOutput) => {
     // ПРОФИЛЬ НЕ ДЕЙСТВУЕТ НА ИНСТРУМЕНТЫ (memory-2kvd3z9et5nj): сервер
     // наследует окружение хоста, и MYC_SERVER в нём уводил remote-capable
     // команды на СЕРВЕР профиля, пока close/remember оставались локальными —
@@ -83,11 +83,11 @@ function makeRunCli(
     const env = { ...process.env, MYC_SERVER: "", MYC_TOKEN: "", MYC_WS: "" };
     const result: RunResult = await run(
       [...prefix, ...argv],
-      { ...(registry !== undefined ? { registry } : {}), env },
+      { ...(registry !== undefined ? { registry } : {}), env, ...(includeHumanOutput ? { includeHumanOutput } : {}) },
     );
     const stdout =
       typeof result.stdout === "string" ? result.stdout : [...result.stdout].join("");
-    return { code: result.code, stdout, stderr: result.stderr };
+    return { code: result.code, stdout, stderr: result.stderr, human: result.human };
   };
 }
 

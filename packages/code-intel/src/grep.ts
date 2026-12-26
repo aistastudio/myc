@@ -54,6 +54,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Database } from "bun:sqlite";
 import { isSecretPath, SECRET_NAMES_LABEL } from "./secret-paths.ts";
 import { type CodeView, prefixEnd, type RepoRef, stripPrefix, viewOf } from "./view.ts";
+import { languageLabels } from "./language-specs.ts";
 
 export interface GrepHit {
   readonly line: number;
@@ -303,11 +304,7 @@ export function grepCode(
   const limit = Math.max(1, Math.floor(opts.limit ?? DEFAULT_LIMIT));
   const maxBytes = Math.max(1, Math.floor(opts.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES));
   const maxLine = Math.max(20, Math.floor(opts.maxLineChars ?? DEFAULT_MAX_LINE_CHARS));
-  const wanted = opts.langs === undefined || opts.langs.length === 0 ? null : new Set(opts.langs);
-  if (wanted?.has("rs") || wanted?.has("rust")) {
-    wanted.add("rs"); // метка .rs в индексах, собранных до поддержки Rust
-    wanted.add("rust");
-  }
+  const wanted = opts.langs === undefined || opts.langs.length === 0 ? null : new Set(languageLabels(opts.langs));
   const scopes = opts.scopes === undefined || opts.scopes.length === 0 ? null : opts.scopes;
   const needle = opts.ignoreCase === true ? literal.toLowerCase() : literal;
 

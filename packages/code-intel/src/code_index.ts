@@ -50,6 +50,7 @@ import { type FileListing, L1_LANGS, langOf, listFiles, type SkippedWorktree, ty
 import { prefixEnd, REFS_VIEW_SEP } from "./view.ts";
 import { isSecretPath } from "./secret-paths.ts";
 import { GRAMMAR_BY_LANG, type MissingGrammar, missingGrammars } from "./grammars.ts";
+import { syntaxKey } from "./language-specs.ts";
 
 // Языки, перечень файлов и список пропускаемых каталогов живут в `./langs.ts`:
 // их же читает `select.ts`, которому граф модулей индекса не по карману.
@@ -455,11 +456,11 @@ function loadLedger(db: Database, repoId: string, prefix = ""): Map<string, File
   const rows = (
     prefix.length === 0
       ? db
-          .query("SELECT path, lang, mtime_ms, size_bytes, file_hash FROM code_files WHERE repo_id = ?1")
+          .query("SELECT path, lang, mtime_ms, size_bytes, file_hash, syntax_key FROM code_files WHERE repo_id = ?1")
           .all(repoId)
       : db
           .query(
-            "SELECT path, lang, mtime_ms, size_bytes, file_hash FROM code_files WHERE repo_id = ?1 AND path >= ?2 AND path < ?3",
+            "SELECT path, lang, mtime_ms, size_bytes, file_hash, syntax_key FROM code_files WHERE repo_id = ?1 AND path >= ?2 AND path < ?3",
           )
           .all(repoId, prefix, prefixEnd(prefix))
   ) as Array<{
@@ -468,6 +469,7 @@ function loadLedger(db: Database, repoId: string, prefix = ""): Map<string, File
     mtime_ms: number;
     size_bytes: number;
     file_hash: string;
+    syntax_key: string;
   }>;
   const map = new Map<string, FileRow>();
   for (const r of rows) {
@@ -476,6 +478,7 @@ function loadLedger(db: Database, repoId: string, prefix = ""): Map<string, File
       mtime_ms: Number(r.mtime_ms),
       size_bytes: Number(r.size_bytes),
       file_hash: r.file_hash,
+      syntax_key: r.syntax_key,
     });
   }
   return map;
@@ -486,6 +489,7 @@ interface FileRow {
   readonly mtime_ms: number;
   readonly size_bytes: number;
   readonly file_hash: string;
+  readonly syntax_key: string;
 }
 
 /**
@@ -561,12 +565,15 @@ export async function scanCodeIndex(db: Database, opts: CodeIndexOptions, write 
     const row = ledger.get(path);
     const mtimeMs = Math.round(st.mtimeMs);
     const lang = langOf(path);
-    // У старых .rs в реестре стоит L0-метка «rs». Переход на L1 требует
-    // разбора даже при совпадении времени, размера и хеша. Новую метку
-    // запишет воркер вместе с символами, в том числе после докачки грамматики.
-    if (row !== undefined && row.lang !== lang && L1_LANGS.has(lang)) {
-      dirtyL1.push({ path, lang });
-      continue;
+    const changedSyntax = row !== undefined && (row.lang !== lang || row.syntax_key !== syntaxKey(lang, row.file_hash));
+    // У старых .rs меняется метка, а у .go — ревизия разбора при той же
+    // метке. В обоих случаях воркер записывает новую ревизию вместе с AST.
+    if (changedSyntax) {
+      if (L1_LANGS.has(lang)) {
+        dirtyL1.push({ path, lang });
+        continue;
+      }
+      relabel.push({ path, lang, wasL1: L1_LANGS.has(row.lang) || row.syntax_key !== "" });
     }
     // Уровень 1: без чтения файла. В режиме мутации 2 ("mtime") размера в
     // сверке нет — это и есть «свежесть только по mtime».
@@ -576,7 +583,6 @@ export async function scanCodeIndex(db: Database, opts: CodeIndexOptions, write 
         : row !== undefined && row.mtime_ms === mtimeMs && row.size_bytes === st.size;
     if (incremental && level1) {
       unchanged++;
-      if (row!.lang !== lang) relabel.push({ path, lang, wasL1: L1_LANGS.has(row!.lang) });
       continue;
     }
     // Уровень 1 не совпал. Без хеша файл сразу грязный; с хешем — читаем и
@@ -617,7 +623,7 @@ export async function scanCodeIndex(db: Database, opts: CodeIndexOptions, write 
         "UPDATE code_files SET mtime_ms = ?3, indexed_at = ?4, lang = ?5 WHERE repo_id = ?1 AND path = ?2",
       );
       for (const t of touched) touch.run(opts.repoId, t.path, t.mtimeMs, now, t.lang);
-      const relang = db.query("UPDATE code_files SET lang = ?3 WHERE repo_id = ?1 AND path = ?2");
+      const relang = db.query("UPDATE code_files SET lang = ?3, syntax_key = '' WHERE repo_id = ?1 AND path = ?2");
       for (const r of relabel) relang.run(opts.repoId, r.path, r.lang);
 
       const upsertL0 = db.query(`
@@ -626,7 +632,7 @@ export async function scanCodeIndex(db: Database, opts: CodeIndexOptions, write 
         ON CONFLICT (repo_id, path) DO UPDATE SET
           lang = excluded.lang, mtime_ms = excluded.mtime_ms,
           size_bytes = excluded.size_bytes, file_hash = excluded.file_hash,
-          indexed_at = excluded.indexed_at`);
+          indexed_at = excluded.indexed_at, syntax_key = ''`);
       for (const f of dirtyL0) {
         upsertL0.run(opts.repoId, f.path, f.lang, f.mtimeMs, f.size, f.hash, now);
       }
@@ -949,12 +955,12 @@ async function drainBatch(
   const useHash = (opts.freshness ?? "hash") === "hash";
 
   const upsertFile = db.query(`
-    INSERT INTO code_files (repo_id, path, lang, mtime_ms, size_bytes, file_hash, indexed_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+    INSERT INTO code_files (repo_id, path, lang, mtime_ms, size_bytes, file_hash, indexed_at, syntax_key)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
     ON CONFLICT (repo_id, path) DO UPDATE SET
       lang = excluded.lang, mtime_ms = excluded.mtime_ms,
       size_bytes = excluded.size_bytes, file_hash = excluded.file_hash,
-      indexed_at = excluded.indexed_at`);
+      indexed_at = excluded.indexed_at, syntax_key = excluded.syntax_key`);
   const delDefs = db.query("DELETE FROM code_defs WHERE repo_id = ?1 AND path = ?2");
   const insDef = db.query(
     "INSERT OR REPLACE INTO code_defs (repo_id, path, name, kind, span_start, span_end, exported) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
@@ -1164,7 +1170,7 @@ async function drainBatch(
         delFile.run(opts.repoId, plan.path);
         st.cleaned++;
       } else {
-        upsertFile.run(opts.repoId, plan.path, plan.lang, plan.mtimeMs, plan.size, plan.hash, now);
+        upsertFile.run(opts.repoId, plan.path, plan.lang, plan.mtimeMs, plan.size, plan.hash, now, syntaxKey(plan.lang, plan.hash));
         delDefs.run(opts.repoId, plan.path);
         delRefs.run(opts.repoId, plan.path);
         for (const d of plan.defs) {

@@ -408,7 +408,7 @@ describe("myc_update: операции, не выданные агенту", () 
 
 describe("инструменты кода: argv — та же команда, что набрал бы человек", () => {
   const ok = (_argv: readonly string[], json: boolean): CliOutcome =>
-    json ? { code: 0, stdout: okEnvelope({ hits: [], took_ms: 1 }) } : { code: 0, stdout: "ответ\n" };
+    json ? { code: 0, stdout: okEnvelope({ hits: [], took_ms: 1 }), human: "ответ\n" } : { code: 0, stdout: "ответ\n" };
 
   test("myc_code_grep: флаги до `--`, литерал после, --json ДО разделителя", async () => {
     const { d, fake } = dispatchWith(ok);
@@ -417,7 +417,6 @@ describe("инструменты кода: argv — та же команда, ч
     // Литерал, похожий на флаг, — позиционный: без `--` его съел бы разбор
     // флагов, и grep искал бы не то, о чём спросили.
     expect(fake.calls).toEqual([
-      ["code", "grep", "--ignore-case", "--lang", "ts,md", "--limit", "5", "--", "--limit"],
       ["code", "grep", "--ignore-case", "--lang", "ts,md", "--limit", "5", "--json", "--", "--limit"],
     ]);
     expect(text(r)).toBe("ответ\n");
@@ -429,45 +428,42 @@ describe("инструменты кода: argv — та же команда, ч
     const { d, fake } = dispatchWith(ok);
     await d("myc_code_grep", { literal: "leaf", in: ["src/core", "README.md"], lang: ["ts"] });
     await d("myc_code_grep", { literal: "leaf", in: [] });
-    const human = fake.calls.filter((c) => !c.includes("--json"));
-    expect(human).toEqual([
-      ["code", "grep", "--lang", "ts", "--in", "src/core,README.md", "--", "leaf"],
-      ["code", "grep", "--", "leaf"],
+    expect(fake.calls).toEqual([
+      ["code", "grep", "--lang", "ts", "--in", "src/core,README.md", "--json", "--", "leaf"],
+      ["code", "grep", "--json", "--", "leaf"],
     ]);
   });
 
   test("myc_code_grep: пробелы литерала — часть вопроса, trim их не съедает", async () => {
     const { d, fake } = dispatchWith(ok);
     await d("myc_code_grep", { literal: "  x = " });
-    expect(fake.calls[0]).toEqual(["code", "grep", "--", "  x = "]);
+    expect(fake.calls[0]).toEqual(["code", "grep", "--json", "--", "  x = "]);
   });
 
   test("myc_callers: direction/depth/kind/limit — флагами, проверку ведёт команда", async () => {
     const { d, fake } = dispatchWith(ok);
     await d("myc_callers", { name: "leaf", direction: "out", depth: "all", kind: ["call", "new"], limit: 3 });
     expect(fake.calls[0]).toEqual([
-      "callers", "--direction", "out", "--depth", "all", "--kind", "call,new", "--limit", "3", "--", "leaf",
+      "callers", "--direction", "out", "--depth", "all", "--kind", "call,new", "--limit", "3", "--json", "--", "leaf",
     ]);
     await d("myc_callers", { name: "leaf", depth: 2 });
-    expect(fake.calls[2]).toEqual(["callers", "--depth", "2", "--", "leaf"]);
+    expect(fake.calls[1]).toEqual(["callers", "--depth", "2", "--json", "--", "leaf"]);
   });
 
   test("myc_code_search, myc_code_symbol, myc_skeleton, myc_code_map", async () => {
     const { d, fake } = dispatchWith(ok);
-    await d("myc_code_search", { query: "очередь заданий", limit: 4 });
+    await d("myc_code_search", { query: "очередь заданий", limit: 4, lang: ["go", ".rs"] });
     await d("myc_code_symbol", { name: "drainAfterCommand" });
     await d("myc_skeleton", { path: "src/a.ts", exported: true });
     await d("myc_code_map", { top: 2 });
     await d("myc_code_map", {});
-    const human = fake.calls.filter((c) => !c.includes("--json"));
-    expect(human).toEqual([
-      ["code", "search", "--limit", "4", "--", "очередь заданий"],
-      ["code", "symbol", "--", "drainAfterCommand"],
-      ["skeleton", "--exported", "--", "src/a.ts"],
-      ["code", "map", "--top", "2"],
-      ["code", "map"],
+    expect(fake.calls).toEqual([
+      ["code", "search", "--lang", "go,.rs", "--limit", "4", "--json", "--", "очередь заданий"],
+      ["code", "symbol", "--json", "--", "drainAfterCommand"],
+      ["skeleton", "--exported", "--json", "--", "src/a.ts"],
+      ["code", "map", "--top", "2", "--json"],
+      ["code", "map", "--json"],
     ]);
-    expect(fake.calls.filter((c) => c.includes("--json"))).toHaveLength(5);
   });
 
   test("мусор во входе — usage до похода в движок; лимит не зажимается молча", async () => {

@@ -261,9 +261,8 @@ and `run`, `statusline --then`, `wire` and `unwire` ask.
 Code intelligence is built in, and it is the same engine the alternatives use:
 tree-sitter, with grammars fetched on demand rather than shipped. Symbols,
 callers and code search work for TypeScript, TSX, JavaScript (js, jsx, mjs,
-cjs), Python, C#, Java and Rust — the languages myc has definition rules for. The grammar
-package holds 36; a language is added as a pair, a rule and a catalog entry,
-so a grammar that would yield no symbols is never offered. Every other file
+cjs), Python, C#, Java, Rust and Go. The language catalog ties file extensions,
+grammar pins and AST rules together. Every other file
 still gets `code grep`, anchors and staleness.
 
 `myc code fetch` downloads exactly the grammars this repository's files need,
@@ -276,7 +275,7 @@ from the CLI and over MCP alike:
 ```
 myc code symbol <name>   where it is defined, and what knowledge is anchored there
 myc callers <name>       who calls it; --direction out, --depth all
-myc code search "…"      by meaning, when you do not know the name
+myc code search "…"      ranked lexical search; --lang go,rust narrows it
 myc code grep "<lit>"    exhaustive, every occurrence; --in <path> narrows it
 myc code map             orientation: directory clusters, their hubs, who depends on them
 myc skeleton <file>      the file's API, and how many times cheaper that was than reading it

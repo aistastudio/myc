@@ -893,7 +893,8 @@ export async function fileSkeleton(
       spanStart: d.spanStart,
       spanEnd: d.spanEnd,
       exported: d.exported || signature.startsWith("export ") ||
-        (isRust && /^pub(?:\s|\()/.test(signature)),
+        (isRust && /^pub(?:\s|\()/.test(signature)) ||
+        (meta?.lang === "go" && /^\p{Lu}/u.test(d.name)),
       nesting: site?.nesting ?? stack.length,
       signature,
     });

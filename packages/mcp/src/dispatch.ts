@@ -38,9 +38,10 @@ export interface CliOutcome {
   readonly code: number;
   readonly stdout: string;
   readonly stderr?: string | undefined;
+  readonly human?: string | undefined;
 }
 
-export type RunCli = (argv: readonly string[]) => Promise<CliOutcome>;
+export type RunCli = (argv: readonly string[], includeHumanOutput?: boolean) => Promise<CliOutcome>;
 
 export interface DispatchDeps {
   readonly runCli: RunCli;
@@ -187,14 +188,18 @@ async function runJson(runCli: RunCli, argv: readonly string[]): Promise<Envelop
 
 /** Прогон, в argv которого `--json` уже стоит на своём месте. */
 async function runEnvelope(runCli: RunCli, argv: readonly string[]): Promise<Envelope> {
+  return (await runEnvelopeWithText(runCli, argv)).env;
+}
+
+async function runEnvelopeWithText(runCli: RunCli, argv: readonly string[], includeHumanOutput?: boolean) {
   let out: CliOutcome;
   try {
-    out = await runCli(argv);
+    out = await runCli(argv, includeHumanOutput);
   } catch (e) {
     throw new ToolError("internal.unexpected", e instanceof Error ? e.message : String(e));
   }
   try {
-    return JSON.parse(out.stdout) as Envelope;
+    return { env: JSON.parse(out.stdout) as Envelope, human: out.human };
   } catch {
     throw new ToolError(
       "internal.unexpected",
@@ -914,12 +919,10 @@ async function codeRead(
   positional?: string,
 ): Promise<CallToolResult> {
   const tail = positional !== undefined ? ["--", positional] : [];
-  const [text, env] = await Promise.all([
-    runText(deps.runCli, [...head, ...tail]),
-    runEnvelope(deps.runCli, [...head, "--json", ...tail]),
-  ]);
+  const { env, human } = await runEnvelopeWithText(deps.runCli, [...head, "--json", ...tail], true);
   if (!env.ok) return envelopeFailure(env);
-  return textResult(text, { ...env.data, meta: metaOf(env) });
+  if (human === undefined) throw new ToolError("internal.unexpected", "code command returned no human rendering");
+  return textResult(human, { ...env.data, meta: metaOf(env) });
 }
 
 /** Непустая строка как есть, без trim: пробелы в литерале grep — часть вопроса. */
@@ -951,6 +954,8 @@ function flagIf(argv: string[], flag: string, value: string | undefined): void {
 async function toolCodeSearch(deps: DispatchDeps, args: Args): Promise<CallToolResult> {
   const query = reqStr(args, "query");
   const head = ["code", "search"];
+  const langs = strList(args, "lang");
+  if (langs.length > 0) head.push("--lang", langs.join(","));
   flagIf(head, "--limit", optCount(args, "limit"));
   return codeRead(deps, head, query);
 }

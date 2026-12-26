@@ -37,6 +37,7 @@ import type { Database } from "bun:sqlite";
 // `view.ts` не импортирует ничего вовсе. Всё тяжёлое ниже по-прежнему
 // динамическим `import()`.
 import { L1_LANGS_LABEL } from "@myc/code-intel/langs";
+import { GRAMMAR_NAMES_LABEL } from "@myc/code-intel/grammars";
 import { type CodeView, coveringAncestor, coveringIndex, SQL_HAS_ROWS } from "@myc/code-intel/view";
 // Порог, отметка и состояние фонового обновления — один лёгкий модуль на
 // команду, дренаж и строку статуса (он не импортирует ничего, кроме типов).
@@ -1410,7 +1411,7 @@ function buildCodeFetch(deps: StoreDeps): Command {
       "Grammars are NOT shipped in the package: all 36 weigh 49MB against a 12MB package, and a " +
       "given repo needs two of them. `myc code fetch` with no arguments walks the repo and " +
       "downloads exactly the grammars its L1 files need; with arguments it takes language ids " +
-      `(${L1_LANGS_LABEL}) or grammar names (typescript, tsx, javascript, python, c_sharp, java, rust). Repeating ` +
+      `(${L1_LANGS_LABEL}), file extensions or grammar names (${GRAMMAR_NAMES_LABEL}). Repeating ` +
       "the call touches no network: an intact file is not re-downloaded. This is the ONLY place " +
       "in the code index that opens a socket — indexing never does (see `myc code index`).",
     flags: FETCH_FLAGS,
@@ -1422,6 +1423,7 @@ function buildCodeFetch(deps: StoreDeps): Command {
         FetchGrammarError,
         fetchGrammar,
         grammarsCacheDir,
+        resolveGrammarName,
       } = await import("@myc/code-intel/grammars");
       type GName = keyof typeof GRAMMARS;
 
@@ -1435,17 +1437,9 @@ function buildCodeFetch(deps: StoreDeps): Command {
           for (const g of Object.keys(GRAMMARS) as GName[]) wanted.add(g);
           continue;
         }
-        if (a === "rs") {
-          wanted.add("rust");
-          continue;
-        }
-        const byLang = (GRAMMAR_BY_LANG as Record<string, GName | undefined>)[a];
-        if (byLang !== undefined) {
-          wanted.add(byLang);
-          continue;
-        }
-        if (a in GRAMMARS) {
-          wanted.add(a as GName);
+        const grammar = resolveGrammarName(a);
+        if (grammar !== undefined) {
+          wanted.add(grammar);
           continue;
         }
         return failure(
@@ -1643,6 +1637,7 @@ interface SearchData {
 
 const SEARCH_FLAGS: readonly FlagSpec[] = [
   { name: "repo", value: "string", description: "repo id to search (default: derived from cwd)" },
+  { name: "lang", value: "string", list: true, description: "restrict the corpus to these languages or file extensions" },
   { name: "limit", value: "number", description: "files to return (default 10)" },
   { name: "symbols", value: "number", description: "matched symbols per file (default 8)" },
 ];
@@ -1684,11 +1679,13 @@ function buildCodeSearch(deps: StoreDeps): Command {
         const { searchCode } = await import("@myc/code-intel/search");
         const limit = flagNum(ctx, "limit");
         const symbols = flagNum(ctx, "symbols");
+        const langs = flagStr(ctx, "lang")?.split(",").map((lang) => lang.trim()).filter(Boolean);
         const res = searchCode(h.driver.database, t.view, query, {
+          ...(langs !== undefined ? { langs } : {}),
           ...(limit !== undefined && limit > 0 ? { limit: Math.floor(limit) } : {}),
           ...(symbols !== undefined && symbols > 0 ? { unitsPerFile: Math.floor(symbols) } : {}),
         });
-        if (res.searched.units === 0) {
+        if (res.corpusEmpty) {
           // ПРИЧИНА НАЗЫВАЕТСЯ, И СОВЕТ РАБОТАЕТ (memory-zrs7fk4vrz0g).
           // Корпус поиска строится только из L1-языков; в дереве без них
           // индекс УЖЕ построен (реестр файлов на месте), и повторный

@@ -88,7 +88,7 @@ describe("миграция 1 — базовая схема", () => {
   test("чистая БД поднимается одной командой, все заявленные объекты в sqlite_master", async () => {
     store = open();
     const result = await migrate(store, { migrations, writable: true });
-    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    expect(result.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
     expect(result.pendingVersions).toEqual([]);
     expect(result.degraded).toEqual([]);
 
@@ -650,7 +650,7 @@ describe("миграция 13 — ext_dup: одна запись источни�
     insertNode(store, "n4", { content_hash: "h-own" });
 
     const applied = await migrate(store, { migrations, writable: true });
-    expect(applied.appliedVersions).toEqual([13, 14, 15, 16]);
+    expect(applied.appliedVersions).toEqual([13, 14, 15, 16, 17]);
 
     const rows = store
       .query("SELECT id, ext_dup, json_extract(attrs,'$.external_ref') AS ref FROM nodes ORDER BY id")
@@ -692,7 +692,7 @@ describe("миграция 13 — ext_dup: одна запись источни�
     // держим: запиши 13 туда — и каждый старый бинарь на машине (соседний
     // агент, хук, MCP-сервер) встаёт с precond.schema.
     expect((store.query("SELECT max(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(12);
-    expect(appliedSchemaVersion(store)).toBe(16);
+    expect(appliedSchemaVersion(store)).toBe(17);
     store.close();
 
     store = open();
@@ -749,7 +749,7 @@ describe("миграция 16 — владелец приватного узла
     insertNode(store, "p3", { acl: "private", actor: "" });
 
     const applied = await migrate(store, { migrations, writable: true });
-    expect(applied.appliedVersions).toEqual([16]);
+    expect(applied.appliedVersions).toEqual([16, 17]);
 
     expect(
       store.query("SELECT id, owner_id FROM nodes ORDER BY id").all(),

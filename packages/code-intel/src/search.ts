@@ -61,6 +61,7 @@ import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { analyzeFtsQuery } from "@myc/retrieval/fts";
 import { prefixEnd, type RepoRef, stripPrefix, viewOf } from "./view.ts";
+import { languageLabels, syntaxKey } from "./language-specs.ts";
 
 // ---------------------------------------------------------------------------
 // Извлечение текста единиц
@@ -199,7 +200,7 @@ export interface BuildSearchResult {
   readonly missing: number;
 }
 
-const SQL_FILES = `SELECT f.path AS path, f.lang AS lang, f.file_hash AS file_hash
+const SQL_FILES = `SELECT f.path AS path, f.lang AS lang, f.file_hash AS file_hash, f.syntax_key AS syntax_key
   FROM code_files f WHERE f.repo_id = ?1 ORDER BY f.path`;
 const SQL_UNIT_HASHES = `SELECT path, file_hash, COUNT(*) AS n
   FROM code_units WHERE repo_id = ?1 GROUP BY path, file_hash`;
@@ -212,7 +213,7 @@ const SQL_DEFS = `SELECT path, name, kind, span_start, span_end
  * корня (memory-m0md9fybwrdh). Пути здесь НЕ срезаются: это запись в индекс
  * корня, и ключ строк — его.
  */
-const SQL_FILES_IN = `SELECT f.path AS path, f.lang AS lang, f.file_hash AS file_hash
+const SQL_FILES_IN = `SELECT f.path AS path, f.lang AS lang, f.file_hash AS file_hash, f.syntax_key AS syntax_key
   FROM code_files f WHERE f.repo_id = ?1 AND f.path >= ?2 AND f.path < ?3 ORDER BY f.path`;
 const SQL_UNIT_HASHES_IN = `SELECT path, file_hash, COUNT(*) AS n
   FROM code_units WHERE repo_id = ?1 AND path >= ?2 AND path < ?3 GROUP BY path, file_hash`;
@@ -251,6 +252,7 @@ export function buildSearchUnits(
     path: string;
     lang: string;
     file_hash: string;
+    syntax_key: string;
   }>;
   const known = new Map<string, string>();
   for (const row of db.query(part ? SQL_UNIT_HASHES_IN : SQL_UNIT_HASHES).all(...args) as Array<{
@@ -306,6 +308,7 @@ export function buildSearchUnits(
     const seen = new Set<string>();
     for (const f of files) {
       seen.add(f.path);
+      if (f.syntax_key !== syntaxKey(f.lang, f.file_hash)) continue;
       const defs = defsByPath.get(f.path);
       if (defs === undefined || defs.length === 0) {
         // Файл без определений (L0 — markdown, json, lock) в корпус поиска не
@@ -317,7 +320,8 @@ export function buildSearchUnits(
         }
         continue;
       }
-      if (known.get(f.path) === f.file_hash) {
+      const corpusHash = f.syntax_key || f.file_hash;
+      if (known.get(f.path) === corpusHash) {
         reused++;
         units += defs.length + 1;
         continue;
@@ -342,7 +346,7 @@ export function buildSearchUnits(
       const names = defs.slice(0, HEADER_MAX_NAMES).map((d) => d.name).join(" ");
       const base = f.path.slice(f.path.lastIndexOf("/") + 1);
       const pathField = `${f.path} ${splitIdent(f.path)}`;
-      const fileRow = insUnit.get(repoId, f.path, "file", base, "file", 1, lines.length, f.file_hash) as {
+      const fileRow = insUnit.get(repoId, f.path, "file", base, "file", 1, lines.length, corpusHash) as {
         id: number;
       };
       insFts.run(fileRow.id, `${base} ${splitIdent(base)}`, `${names} ${splitIdent(names)}`, header, pathField);
@@ -351,7 +355,7 @@ export function buildSearchUnits(
       for (const d of defs) {
         const doc = docAbove(lines, d.s).slice(0, DOC_MAX_CHARS);
         const sig = signatureAt(lines, d.s, d.e);
-        const row = insUnit.get(repoId, f.path, "def", d.name, d.kind, d.s, d.e, f.file_hash) as {
+        const row = insUnit.get(repoId, f.path, "def", d.name, d.kind, d.s, d.e, corpusHash) as {
           id: number;
         };
         insFts.run(row.id, `${d.name} ${splitIdent(d.name)}`, sig, doc, pathField);
@@ -412,11 +416,13 @@ export interface CodeSearchResult {
   readonly stages: readonly string[];
   /** Что просмотрено (§6.3: пустой выдачи без причины не бывает). */
   readonly searched: { readonly units: number; readonly files: number };
+  readonly corpusEmpty: boolean;
   readonly tookMs: number;
 }
 
 export interface CodeSearchOptions {
   readonly limit?: number;
+  readonly langs?: readonly string[];
   /** Сколько единиц берём с каждой ступени лестницы. */
   readonly perStage?: number;
   /** Сколько единиц одного файла складываются в его счёт. */
@@ -436,11 +442,11 @@ const DEFAULT_UNITS_PER_FILE = 8;
 const RRF_K = 10;
 const MAX_LIMIT = 100;
 
-const SQL_STAGE = `SELECT u.id AS id, u.path AS path, u.unit AS unit, u.name AS name,
+const SQL_STAGE_BASE = `SELECT u.id AS id, u.path AS path, u.unit AS unit, u.name AS name,
        u.kind AS kind, u.span_start AS s, u.span_end AS e
   FROM code_fts f JOIN code_units u ON u.id = f.rowid
- WHERE code_fts MATCH ?1 AND u.repo_id = ?2
- ORDER BY bm25(code_fts, 4.0, 1.0, 1.0, 0.5) LIMIT ?3`;
+ WHERE code_fts MATCH ?1 AND u.repo_id = ?2`;
+const SQL_STAGE_RANK = " ORDER BY bm25(code_fts, 4.0, 1.0, 1.0, 0.5) LIMIT ?3";
 
 const SQL_SCOPE = `SELECT
   (SELECT COUNT(*) FROM code_units WHERE repo_id = ?1) AS units,
@@ -463,17 +469,22 @@ const SQL_LANGS = `SELECT path, lang FROM code_files WHERE repo_id = ?1`;
  * столбец с индекса, и план становится планом корня: сначала FTS, потом
  * единица по rowid, потом отрезок пути фильтром.
  */
-export const SQL_STAGE_IN = `SELECT u.id AS id, u.path AS path, u.unit AS unit, u.name AS name,
-       u.kind AS kind, u.span_start AS s, u.span_end AS e
-  FROM code_fts f JOIN code_units u ON u.id = f.rowid
- WHERE code_fts MATCH ?1 AND u.repo_id = ?2 AND +u.path >= ?4 AND +u.path < ?5
- ORDER BY bm25(code_fts, 4.0, 1.0, 1.0, 0.5) LIMIT ?3`;
+const SQL_STAGE_PREFIX = SQL_STAGE_BASE + " AND +u.path >= ?4 AND +u.path < ?5";
+export const SQL_STAGE_IN = SQL_STAGE_PREFIX + SQL_STAGE_RANK;
 
 const SQL_SCOPE_IN = `SELECT
   (SELECT COUNT(*) FROM code_units WHERE repo_id = ?1 AND path >= ?2 AND path < ?3) AS units,
   (SELECT COUNT(DISTINCT path) FROM code_units WHERE repo_id = ?1 AND path >= ?2 AND path < ?3) AS files`;
 
 const SQL_LANGS_IN = `SELECT path, lang FROM code_files WHERE repo_id = ?1 AND path >= ?2 AND path < ?3`;
+
+function languagePredicate(param: number): string {
+  return ` AND EXISTS (
+    SELECT 1 FROM code_files AS file
+    WHERE file.repo_id = u.repo_id AND file.path = u.path
+      AND file.lang IN (SELECT value FROM json_each(?${param}))
+  )`;
+}
 
 interface StageRow {
   id: number;
@@ -499,10 +510,16 @@ export function searchCode(
   const v = viewOf(repo);
   const part = v.prefix.length > 0;
   const range = part ? [v.prefix, prefixEnd(v.prefix)] : [];
-  const scope = db.query(part ? SQL_SCOPE_IN : SQL_SCOPE).get(v.repoId, ...range) as {
+  const corpus = db.query(part ? SQL_SCOPE_IN : SQL_SCOPE).get(v.repoId, ...range) as {
     units: number;
     files: number;
   };
+  const langsArg = opts.langs?.length ? [JSON.stringify(languageLabels(opts.langs))] : [];
+  const scope = langsArg.length === 0 ? corpus : db.query(
+    "SELECT COUNT(*) AS units, COUNT(DISTINCT u.path) AS files FROM code_units u WHERE u.repo_id = ?1" +
+      (part ? " AND u.path >= ?2 AND u.path < ?3" : "") + languagePredicate(2 + range.length),
+  ).get(v.repoId, ...range, ...langsArg) as typeof corpus;
+  const corpusEmpty = corpus.units === 0;
   const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? DEFAULT_LIMIT)), MAX_LIMIT);
   const perStage = Math.max(1, Math.floor(opts.perStage ?? DEFAULT_PER_STAGE));
   const unitsPerFile = Math.max(1, Math.floor(opts.unitsPerFile ?? DEFAULT_UNITS_PER_FILE));
@@ -517,11 +534,15 @@ export function searchCode(
       hits: [],
       stages: [],
       searched: { units: scope.units, files: scope.files },
+      corpusEmpty,
       tookMs: performance.now() - t0,
     };
   }
 
-  const stageQ = db.query(part ? SQL_STAGE_IN : SQL_STAGE);
+  const stageQ = db.query(
+    (part ? SQL_STAGE_PREFIX : SQL_STAGE_BASE) +
+      (langsArg.length > 0 ? languagePredicate(4 + range.length) : "") + SQL_STAGE_RANK,
+  );
   const acc = new Map<number, { row: StageRow; score: number }>();
   const stages: string[] = [];
   const seenMatch = new Set<string>();
@@ -536,7 +557,7 @@ export function searchCode(
     seenMatch.add(match);
     let rows: StageRow[];
     try {
-      rows = stageQ.all(match, v.repoId, perStage, ...range) as StageRow[];
+      rows = stageQ.all(match, v.repoId, perStage, ...range, ...langsArg) as StageRow[];
       if (part) for (const r of rows) r.path = stripPrefix(v, r.path);
     } catch {
       // Ступень, которую FTS5 не разобрал, — не повод уронить весь поиск:
@@ -606,6 +627,7 @@ export function searchCode(
     hits,
     stages,
     searched: { units: scope.units, files: scope.files },
+    corpusEmpty,
     tookMs: performance.now() - t0,
   };
 }

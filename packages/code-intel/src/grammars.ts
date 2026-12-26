@@ -42,17 +42,9 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PINNED_TREE_SITTER } from "./treesitter_pin.ts";
 
-/**
- * Языки уровня L1. Тип живёт ЗДЕСЬ, а не в `symbols.ts`, потому что этот
- * модуль обязан грузиться без `web-tree-sitter`: его читает `myc code fetch`,
- * которому парсер не нужен, и путь индексации, который спрашивает «а есть ли
- * грамматика» до того, как решит платить за рантайм. `symbols.ts` тип
- * реэкспортирует, поэтому у потребителей ничего не меняется.
- */
-export type LangId = "ts" | "tsx" | "js" | "jsx" | "py" | "cs" | "java" | "rust";
+import { GRAMMAR_PINS, LANGUAGES, LANGUAGE_IDS, languageId, type GrammarName, type LangId } from "./language-specs.ts";
 
-/** Имя грамматики в `tree-sitter-wasms` (без префикса и расширения). */
-export type GrammarName = "typescript" | "tsx" | "javascript" | "python" | "c_sharp" | "java" | "rust";
+export type { GrammarName, LangId } from "./language-specs.ts";
 
 export interface GrammarSpec {
   readonly name: GrammarName;
@@ -82,83 +74,30 @@ function cdnUrl(name: GrammarName): string {
   return `https://cdn.jsdelivr.net/npm/tree-sitter-wasms@${WASMS_VERSION}/out/tree-sitter-${name}.wasm`;
 }
 
-function spec(
-  name: GrammarName,
-  sha256: string,
-  bytes: number,
-  langs: readonly LangId[],
-): GrammarSpec {
-  return { name, file: `tree-sitter-${name}.wasm`, url: cdnUrl(name), sha256, bytes, langs };
+export const GRAMMAR_BY_LANG = Object.fromEntries(
+  LANGUAGE_IDS.map((id) => [id, LANGUAGES[id].grammar]),
+) as Readonly<Record<LangId, GrammarName>>;
+
+const grammarNames = Object.keys(GRAMMAR_PINS) as GrammarName[];
+export const GRAMMAR_NAMES_LABEL = grammarNames.join(", ");
+
+export const GRAMMARS = Object.fromEntries(grammarNames.map((name): [GrammarName, GrammarSpec] => [
+  name,
+  {
+    name,
+    file: `tree-sitter-${name}.wasm`,
+    url: cdnUrl(name),
+    ...GRAMMAR_PINS[name],
+    langs: LANGUAGE_IDS.filter((id) => GRAMMAR_BY_LANG[id] === name),
+  },
+])) as Readonly<Record<GrammarName, GrammarSpec>>;
+
+export function resolveGrammarName(value: string): GrammarName | undefined {
+  const id = languageId(value);
+  if (id !== undefined) return GRAMMAR_BY_LANG[id];
+  const name = value.trim().toLowerCase();
+  return Object.hasOwn(GRAMMARS, name) ? name as GrammarName : undefined;
 }
-
-/**
- * КАТАЛОГ РОВНО ТЕХ ГРАММАТИК, КОТОРЫЕ МЫ УМЕЕМ РАЗБИРАТЬ. В
- * `tree-sitter-wasms` их 36, и соблазн перечислить все велик — но правила
- * «какой узел считать определением» есть только для языков из каталога
- * (`LANG_RULES` в `symbols.ts`). Строка каталога для go означала бы команду
- * `myc code fetch go`, которая скачает 231 КиБ и не даст ни одного символа:
- * обещание, которого мы не держим. Языки добавляются парой — правило и
- * строка каталога, — а не одной.
- */
-export const GRAMMARS: Readonly<Record<GrammarName, GrammarSpec>> = {
-  typescript: spec(
-    "typescript",
-    "8515404dceed38e1ed86aa34b09fcf3379fff1b4ff9dd3967bcd6d1eb5ac3d8f",
-    2_342_690,
-    ["ts"],
-  ),
-  tsx: spec(
-    "tsx",
-    "6aa3b2c70e76f5d48eafef1093e9c4de383e13f2fdde2f4e9b98a378f6a8f1b6",
-    2_411_272,
-    ["tsx"],
-  ),
-  javascript: spec(
-    "javascript",
-    "63812b9e275d26851264734868d27a1656bd44a2ef6eb3e85e6b03728c595ab5",
-    647_334,
-    ["js", "jsx"],
-  ),
-  python: spec(
-    "python",
-    "9056d0fb0c337810d019fae350e8167786119da98f0f282aceae7ab89ee8253b",
-    476_105,
-    ["py"],
-  ),
-  // Имя файла в пакете — `tree-sitter-c_sharp.wasm`, поэтому ключ с
-  // подчёркиванием, а не `csharp`: `spec` собирает имя файла из ключа.
-  c_sharp: spec(
-    "c_sharp",
-    "6266a7e32d68a3459104d994dc848df15d5672b0ea8e86d327274b694f8e6991",
-    3_978_594,
-    ["cs"],
-  ),
-  // Имя файла в пакете — `tree-sitter-java.wasm`, поэтому ключ `java` без
-  // подчёркивания: `spec` собирает имя файла из ключа.
-  java: spec(
-    "java",
-    "637aac4415fb39a211a4f4292d63c66b5ce9c32fa2cd35464af4f681d91b9a1f",
-    430_239,
-    ["java"],
-  ),
-  rust: spec(
-    "rust",
-    "4409921a70d0aa5bec7d1d7ce809a557a8ee1cf6ace901e3ac6a76e62cfea903",
-    818_756,
-    ["rust"],
-  ),
-};
-
-/**
- * Язык -> грамматика. Считается ИЗ каталога, а не пишется рядом с ним:
- * второй список — это второе место, где можно забыть язык, и расходиться они
- * будут молча. Сторож совпадения с `L1_LANGS` — в `symbols.test.ts`.
- */
-export const GRAMMAR_BY_LANG: Readonly<Record<LangId, GrammarName>> = (() => {
-  const out = {} as Record<LangId, GrammarName>;
-  for (const s of Object.values(GRAMMARS)) for (const l of s.langs) out[l] = s.name;
-  return out;
-})();
 
 export function grammarSpecFor(lang: LangId): GrammarSpec {
   const name = GRAMMAR_BY_LANG[lang];

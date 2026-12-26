@@ -263,14 +263,24 @@ describe("myc mcp: stdio end-to-end", () => {
         join(dir, "src", "app", "use.ts"),
         'import { mid } from "../core/chain.ts";\n\nexport function useIt(): number {\n  return mid(1);\n}\n',
       );
+      writeFileSync(
+        join(dir, "src", "core", "bridge.go"),
+        "package core\n\nfunc goWorker() int { return 1 }\n\n" +
+          "func CrossLanguageHandshake() int { return goWorker() }\n",
+      );
+      writeFileSync(join(dir, "src", "core", "bridge.ts"), "export function CrossLanguageHandshake() { return 2; }\n");
+      writeFileSync(join(dir, "src", "core", "loader.rs"), "pub trait Loader { fn load(&self) -> u32; }\n");
 
       // Один и тот же вопрос в двух формах: вызов инструмента и argv терминала.
       const questions: { tool: string; args: Record<string, unknown>; argv: string[]; expect: string }[] = [
         { tool: "myc_code_search", args: { query: "leaf mid" }, argv: ["code", "search", "leaf", "mid"], expect: "src/core/chain.ts" },
+        { tool: "myc_code_search", args: { query: "CrossLanguageHandshake", lang: [".go"] }, argv: ["code", "search", "CrossLanguageHandshake", "--lang", "go"], expect: "src/core/bridge.go" },
         { tool: "myc_code_grep", args: { literal: "leaf(" }, argv: ["code", "grep", "leaf("], expect: "mid · function" },
         { tool: "myc_code_symbol", args: { name: "leaf" }, argv: ["code", "symbol", "leaf"], expect: "src/core/chain.ts:1-3" },
         { tool: "myc_callers", args: { name: "mid", direction: "in" }, argv: ["callers", "mid"], expect: "← useIt" },
+        { tool: "myc_callers", args: { name: "goWorker", direction: "in" }, argv: ["callers", "goWorker"], expect: "← CrossLanguageHandshake" },
         { tool: "myc_skeleton", args: { path: "src/core/chain.ts" }, argv: ["skeleton", "src/core/chain.ts"], expect: "export function mid(n: number): number" },
+        { tool: "myc_skeleton", args: { path: "src/core/loader.rs" }, argv: ["skeleton", "src/core/loader.rs"], expect: "fn load(&self) -> u32" },
         { tool: "myc_code_map", args: {}, argv: ["code", "map"], expect: "src/core" },
       ];
 
@@ -307,6 +317,10 @@ describe("myc mcp: stdio end-to-end", () => {
           const t = r.result!.content![0]!.text;
           expect(t).toContain(q.expect);
           expect(r.result!.structuredContent!["meta"]).toBeDefined();
+          if (q.args.lang !== undefined) {
+            const hits = r.result!.structuredContent!["hits"] as { path: string; lang: string }[];
+            expect(hits.map(({ path, lang }) => [path, lang])).toEqual([["src/core/bridge.go", "go"]]);
+          }
           // Тот же вопрос из терминала, отдельным процессом: текст тот же.
           const term = await cli(dir, ...q.argv);
           expect(term.code).toBe(0);

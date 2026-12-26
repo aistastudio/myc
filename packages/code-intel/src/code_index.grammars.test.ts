@@ -183,6 +183,59 @@ describe("грамматики нет: файл пропущен, язык на�
   });
 });
 
+test("Go: старая L0-строка с такой же меткой разбирается после загрузки грамматики", async () => {
+  stage("typescript");
+  stage("python");
+  const path = "service.go";
+  const source = `package demo
+type Service struct {
+  Name string
+}
+type Searcher interface {
+  Search(query string) string
+}
+func helper(s string) string { return s }
+func (s Service) Search(query string) string {
+  local := helper(query)
+  return s.Name + local
+}
+`;
+  write(path, source);
+  const file = statSync(join(repo, path));
+  db.query(`INSERT INTO code_files (repo_id, path, lang, mtime_ms, size_bytes, file_hash, indexed_at)
+            VALUES ('r', ?1, 'go', ?2, ?3, ?4, 0)`).run(
+    path, Math.round(file.mtimeMs), file.size, `wy:${Bun.hash(Buffer.from(source)).toString(16)}`,
+  );
+  expect((await index()).missing.map(({ grammar }) => grammar)).toEqual(["go"]);
+  expect(rows("code_files").find((r) => r.path === path)?.syntax_key).toBe("");
+
+  stage("go");
+  expect((await index()).parsed).toBe(1);
+  expect((await index()).parsed).toBe(0);
+  const skeleton = await fileSkeleton(db, "r", path, repo);
+  expect(skeleton.entries.map(({ name, kind, exported }) => [name, kind, exported])).toEqual([
+    ["Service", "type", true], ["Searcher", "interface", true], ["Search", "method", true],
+    ["helper", "function", false], ["Search", "method", true],
+  ]);
+  const refs = rows("code_ref_sites").filter((r) => r.path === path);
+  expect(refs).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "helper", kind: "call", from_name: "Search" }),
+    expect.objectContaining({ name: "Name", kind: "prop", from_name: "Search" }),
+    expect.objectContaining({ name: "Service", kind: "type", from_name: "Search" }),
+  ]));
+  expect(refs.some((r) => r.name === "local" && r.line === 10)).toBe(false);
+  expect(grepCode(db, "r", repo, "helper(query)", { langs: [".GO"] }).hits).toBe(1);
+
+  // Выпущенный бинарь может обновить реестр L0, не записав ключ разбора.
+  const updated = source.replaceAll("helper", "changed");
+  write(path, updated);
+  const changed = statSync(join(repo, path));
+  db.query("UPDATE code_files SET mtime_ms = ?1, size_bytes = ?2, file_hash = ?3 WHERE repo_id = 'r' AND path = ?4")
+    .run(Math.round(changed.mtimeMs), changed.size, `wy:${Bun.hash(Buffer.from(updated)).toString(16)}`, path);
+  expect((await index()).parsed).toBe(1);
+  expect(rows("code_defs").filter((r) => r.path === path).map((r) => r.name)).toContain("changed");
+});
+
 test("Rust: неизменённый файл из старого L0-индекса разбирается после загрузки грамматики", async () => {
   stage("typescript");
   stage("python");

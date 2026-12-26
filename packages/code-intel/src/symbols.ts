@@ -60,12 +60,8 @@ export { PINNED_TREE_SITTER } from "./treesitter_pin.ts";
  * команда загрузки, и путь индексации до того, как решит платить за рантайм.
  * Здесь только реэкспорт: у потребителей ничего не меняется.
  */
-export type { LangId } from "./grammars.ts";
-import type { LangId } from "./grammars.ts";
-
-export type DefKind =
-  | "function" | "class" | "method" | "type" | "interface" | "enum"
-  | "variant" | "module" | "macro" | "constant" | "static";
+export type { DefKind, LangId } from "./language-specs.ts";
+import { LANGUAGES, LANGUAGE_IDS, type DefKind, type LangId } from "./language-specs.ts";
 
 export interface Def {
   readonly name: string;
@@ -97,97 +93,6 @@ export class GrammarNotLoadedError extends Error {
 // Правила: тип узла -> вид определения
 // ---------------------------------------------------------------------------
 
-/**
- * Одна таблица на семейство грамматик. `js`/`jsx` берут ту же таблицу, что
- * `ts`/`tsx`, и это НЕ «js получил типы»: грамматика javascript узлов
- * `interface_declaration`, `enum_declaration` и `type_alias_declaration` не
- * порождает вовсе. Пропуск типовых форм в js — свойство грамматики, а не
- * второй список, который разойдётся с первым.
- */
-const JSTS_KINDS: Readonly<Record<string, DefKind>> = {
-  function_declaration: "function",
-  generator_function_declaration: "function",
-  class_declaration: "class",
-  abstract_class_declaration: "class",
-  interface_declaration: "interface",
-  enum_declaration: "enum",
-  type_alias_declaration: "type",
-  method_definition: "method",
-};
-
-const PY_KINDS: Readonly<Record<string, DefKind>> = {
-  function_definition: "function",
-  class_definition: "class",
-};
-
-/**
- * C# называет виды узлов сам, в отличие от python, где метод — та же
- * `function_definition` внутри класса. Поэтому `methodByParent` пуст.
- *
- * Чего здесь НЕТ, и это решение, а не пропуск:
- *   - свойство и поле (`property_declaration`, `field_declaration`) — не
- *     метод и не тип; отдельного вида в `DefKind` для них нет, и называть
- *     свойство методом значило бы соврать в скелете;
- *   - индексатор и оператор — у грамматики нет поля `name` (`this`, `+`),
- *     `listDefs` такое определение всё равно выбрасывает;
- *   - член перечисления — определение есть у самого `enum`, как в ts.
- * Конструктор и деструктор — методы: имя у них есть (имя типа).
- */
-const CS_KINDS: Readonly<Record<string, DefKind>> = {
-  class_declaration: "class",
-  record_declaration: "class",
-  interface_declaration: "interface",
-  enum_declaration: "enum",
-  struct_declaration: "type",
-  record_struct_declaration: "type",
-  delegate_declaration: "type",
-  method_declaration: "method",
-  constructor_declaration: "method",
-  destructor_declaration: "method",
-  local_function_statement: "function",
-};
-
-/**
- * Java, как и C#, называет виды узлов сам, поэтому `methodByParent` пуст.
- *
- * Чего здесь НЕТ, и это решение, а не пропуск:
- *   - поле (`field_declaration`) — не метод и не тип; отдельного вида в
- *     `DefKind` для него нет, и называть поле методом значило бы соврать в
- *     скелете (ровно как свойство в C#);
- *   - лямбда (`lambda_expression`) — безымянная, объявлять нечего;
- *   - член перечисления (`enum_constant`) и элемент аннотации
- *     (`annotation_type_element_declaration` — нет, он ИМЕЕТ имя и объявлен
- *     как метод, как метод интерфейса) — определение есть у самого `enum`,
- *     как в ts и в C#.
- * Конструктор — метод: имя у него есть (имя типа).
- */
-const JAVA_KINDS: Readonly<Record<string, DefKind>> = {
-  class_declaration: "class",
-  interface_declaration: "interface",
-  enum_declaration: "enum",
-  record_declaration: "class",
-  annotation_type_declaration: "interface",
-  method_declaration: "method",
-  constructor_declaration: "method",
-  annotation_type_element_declaration: "method",
-};
-
-const RUST_KINDS: Readonly<Record<string, DefKind>> = {
-  function_item: "function",
-  function_signature_item: "function",
-  struct_item: "type",
-  union_item: "type",
-  enum_item: "enum",
-  enum_variant: "variant",
-  trait_item: "interface",
-  type_item: "type",
-  associated_type: "type",
-  mod_item: "module",
-  macro_definition: "macro",
-  const_item: "constant",
-  static_item: "static",
-};
-
 /** Значения `const x = …`, которые делают объявление определением функции. */
 const JSTS_FUNCTION_VALUES: ReadonlySet<string> = new Set([
   "arrow_function",
@@ -196,36 +101,7 @@ const JSTS_FUNCTION_VALUES: ReadonlySet<string> = new Set([
   "generator_function",
 ]);
 
-interface LangRule {
-  readonly kinds: Readonly<Record<string, DefKind>>;
-  /**
-   * `const f = () => {}` — определение, `const n = 5` — нет. Отдельная ветка
-   * потому, что узел один и тот же (`variable_declarator`), а решает значение.
-   */
-  readonly declarators: boolean;
-  /** В python метод — та же `function_definition`, но внутри тела класса. */
-  readonly methodByParent: readonly string[];
-}
-
-const LANG_RULES: Readonly<Record<LangId, LangRule>> = {
-  ts: { kinds: JSTS_KINDS, declarators: true, methodByParent: [] },
-  tsx: { kinds: JSTS_KINDS, declarators: true, methodByParent: [] },
-  js: { kinds: JSTS_KINDS, declarators: true, methodByParent: [] },
-  jsx: { kinds: JSTS_KINDS, declarators: true, methodByParent: [] },
-  py: { kinds: PY_KINDS, declarators: false, methodByParent: ["block"] },
-  cs: { kinds: CS_KINDS, declarators: false, methodByParent: [] },
-  java: { kinds: JAVA_KINDS, declarators: false, methodByParent: [] },
-  rust: { kinds: RUST_KINDS, declarators: false, methodByParent: [] },
-};
-
-/**
- * Языки, для которых у нас есть грамматика. Считается ИЗ таблицы правил, а не
- * пишется рядом с ней: список, объявленный отдельно, — это второе место, где
- * можно забыть язык. Совпадение с `L1_LANGS` (`langs.ts`) и с каталогом
- * грамматик (`GRAMMAR_BY_LANG`) сторожит тест: правило разбора без грамматики
- * и грамматика без правила одинаково бесполезны, и разъезжаются они молча.
- */
-export const DEF_LANGS: readonly LangId[] = Object.keys(LANG_RULES) as LangId[];
+export const DEF_LANGS: readonly LangId[] = LANGUAGE_IDS;
 
 // ---------------------------------------------------------------------------
 // Загрузка грамматик
@@ -426,16 +302,21 @@ function isMethodByParent(node: TSNode, parents: readonly string[]): boolean {
  * знает.
  */
 export function defAt(node: TSNode, lang: LangId): DefKind | null {
-  const rule = LANG_RULES[lang];
+  const rule = LANGUAGES[lang];
   const kind = rule.kinds[node.type];
-  if (lang === "rust" && kind === "function") {
+  if (rule.syntax === "rust" && kind === "function") {
     const body = node.parent;
     const item = body?.parent?.type;
     return body?.type === "declaration_list" && (item === "impl_item" || item === "trait_item")
       ? "method"
       : "function";
   }
-  if (kind !== undefined) return isMethodByParent(node, rule.methodByParent) ? "method" : kind;
+  if (rule.syntax === "go" && kind === "type" && node.childForFieldName("type")?.type === "interface_type") {
+    return "interface";
+  }
+  if (kind !== undefined) return rule.methodByParent !== undefined && isMethodByParent(node, rule.methodByParent)
+    ? "method"
+    : kind;
   if (rule.declarators && node.type === "variable_declarator" && declaratorIsFunction(node)) {
     return "function";
   }

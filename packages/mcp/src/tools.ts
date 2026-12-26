@@ -274,6 +274,7 @@ export const CODE_TOOLS: readonly McpToolDef[] = [
       properties: {
         query: { type: "string", minLength: 1 },
         limit: { type: "integer", default: 10, minimum: 1, description: "files" },
+        lang: { type: "array", items: { type: "string" }, description: "restrict to languages or file extensions" },
       },
       additionalProperties: false,
     },

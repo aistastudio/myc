@@ -52,6 +52,7 @@ import {
   type LangId,
   type TSNode,
 } from "./symbols.ts";
+import { LANGUAGES } from "./language-specs.ts";
 
 // ---------------------------------------------------------------------------
 // Контракт
@@ -389,6 +390,23 @@ function rustRefKindOf(node: TSNode): RefKind | null {
  * Роль вхождения, или null — это не ссылка (объявление, параметр, ключ
  * объектного литерала).
  */
+function goRefKindOf(node: TSNode): RefKind | null {
+  const parent = node.parent;
+  if (parent === null || parent.childrenForFieldName("name").some((name) => name.id === node.id)) return null;
+  if (parent.type === "selector_expression" && fieldIs(parent, "field", node)) {
+    return memberIsCallee(parent) ?? "prop";
+  }
+  if (parent.type === "expression_list" && parent.parent !== null) {
+    const statement = parent.parent;
+    if ((statement.type === "short_var_declaration" || statement.type === "range_clause") &&
+        fieldIs(statement, "left", parent)) return null;
+  }
+  if (parent.type === "call_expression" && fieldIs(parent, "function", node)) return "call";
+  if (node.type === "type_identifier") return "type";
+  if (parent.type === "import_spec" || parent.type === "label_name") return null;
+  return node.type === "field_identifier" ? "prop" : "read";
+}
+
 function refKindOf(node: TSNode): RefKind | null {
   const parent = node.parent;
   if (parent === null) return null;
@@ -548,6 +566,8 @@ export function listDefsAndRefs(
     const seen = new Set<string>();
     const owners: Array<{ name: string; start: number }> = [];
     const naive = opts.naiveOwner === true;
+    const syntax = LANGUAGES[lang].syntax;
+    const classify = syntax === "rust" ? rustRefKindOf : syntax === "go" ? goRefKindOf : refKindOf;
 
     const visit = (node: TSNode): void => {
       let pushed = false;
@@ -561,8 +581,8 @@ export function listDefsAndRefs(
         }
       }
 
-      if (NAME_NODES.has(node.type) || (lang === "rust" && node.type === "field_identifier")) {
-        const kind = lang === "rust" ? rustRefKindOf(node) : refKindOf(node);
+      if (NAME_NODES.has(node.type) || (syntax !== undefined && node.type === "field_identifier")) {
+        const kind = classify(node);
         if (kind !== null) {
           const text = node.text;
           if (text.length > 0) {

@@ -99,7 +99,8 @@ function denialsOf(text: string, cap: Cap): string[] {
 }
 
 /** Перечисление языков в стиле L1_LANGS_LABEL: `ts/tsx/…`. */
-const LANG_LIST = /(?<![\p{L}\d_])(?:ts|tsx|js|jsx|py|cs|java|rust|mjs|cjs)(?:\/(?:ts|tsx|js|jsx|py|cs|java|rust|mjs|cjs))+(?![\p{L}\d_])/giu;
+const LANG_TOKEN = `(?:${[...L1_LANGS, "mjs", "cjs"].join("|")})`;
+const LANG_LIST = new RegExp(String.raw`(?<![\p{L}\d_])${LANG_TOKEN}(?:/${LANG_TOKEN})+(?![\p{L}\d_])`, "giu");
 
 function langLists(text: string): string[] {
   return [...text.matchAll(LANG_LIST)].map((m) => m[0]);
@@ -299,7 +300,9 @@ describe("детекторы ловят ровно ту ложь, что был�
   });
 
   test("неполный список языков пойман, полный — нет", () => {
-    expect(incompleteLists(OLD[0]!)).toEqual(["ts/tsx/js/jsx — нет py,cs,java,rust"]);
+    const old = "ts/tsx/js/jsx";
+    const missing = [...L1_LANGS].filter((lang) => !old.split("/").includes(lang));
+    expect(incompleteLists(OLD[0]!)).toEqual([`${old} — нет ${missing.join(",")}`]);
     expect(incompleteLists(OLD_EN[0]!)).toEqual(["ts/tsx/js/jsx — нет py,cs,java,rust"]);
     expect(incompleteLists(`символы для ${L1_LANGS_LABEL}`)).toEqual([]);
     expect(langLists(`символы для ${L1_LANGS_LABEL}`)).toEqual([L1_LANGS_LABEL]);
