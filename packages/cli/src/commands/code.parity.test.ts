@@ -153,9 +153,9 @@ beforeEach(async () => {
   registry = new Registry();
   registerAll(registry);
   mcp = createDispatcher({
-    runCli: async (argv) => {
-      const r = await run(["-C", mcpDir, ...argv], { registry, env: env() });
-      return { code: r.code, stdout: out(r.stdout), stderr: r.stderr };
+    runCli: async (argv, includeHumanOutput) => {
+      const r = await run(["-C", mcpDir, ...argv], { registry, env: env(), ...(includeHumanOutput ? { includeHumanOutput } : {}) });
+      return { code: r.code, stdout: out(r.stdout), stderr: r.stderr, human: r.human };
     },
   });
 });
@@ -182,6 +182,7 @@ function scenario(): Question[] {
     { what: "поиск", cli: ["code", "search", "leaf", "mid"], tool: "myc_code_search", args: { query: "leaf mid" } },
     { what: "поиск, один файл", cli: ["code", "search", "chain", "--limit", "1"], tool: "myc_code_search", args: { query: "chain", limit: 1 } },
     { what: "поиск шире умолчания", cli: ["code", "search", "leaf", "--limit", "15"], tool: "myc_code_search", args: { query: "leaf", limit: 15 } },
+    { what: "поиск по языку без подходящих файлов", cli: ["code", "search", "leaf", "--lang", "rust"], tool: "myc_code_search", args: { query: "leaf", lang: ["rust"] } },
     { what: "поиск без находок", cli: ["code", "search", "zzqqxx"], tool: "myc_code_search", args: { query: "zzqqxx" } },
     // все вхождения литерала
     { what: "grep", cli: ["code", "grep", "leaf("], tool: "myc_code_grep", args: { literal: "leaf(" } },
@@ -413,6 +414,7 @@ describe("команды кода и инструменты кода: один �
       cli.find((o) => o.what === what)!.data as Record<string, unknown>;
     expect((got("поиск")["hits"] as unknown[]).length).toBe(10);
     expect((got("поиск шире умолчания")["hits"] as unknown[]).length).toBeGreaterThan(10);
+    expect(got("поиск по языку без подходящих файлов")["hits"]).toEqual([]);
     expect(got("grep")["truncated"]).toBe(true);
     expect((got("grep")["groups"] as unknown[]).length).toBe(60);
     expect((got("grep шире умолчания")["groups"] as unknown[]).length).toBeGreaterThan(60);

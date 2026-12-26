@@ -505,6 +505,7 @@ CREATE TABLE code_files (
   size_bytes BIGINT NOT NULL,
   file_hash  TEXT COLLATE "C" NOT NULL,
   indexed_at BIGINT NOT NULL,
+  syntax_key TEXT COLLATE "C" NOT NULL DEFAULT '',
   PRIMARY KEY (tenant_id, repo_id, path)
 );
 
@@ -697,7 +698,7 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO myc_app;
 -- ═══ БАЗОВАЯ СТРОКА УЧЁТА ═════════════════════════════════════════════════
 --
 -- Этот файл — не «пустая база»: он даёт РОВНО то состояние, которое SQLite
--- получает после миграции 013. Без записи об этом база не знает своей версии:
+-- получает после миграции 017. Без записи об этом база не знает своей версии:
 -- `myc serve --apply-schema` возвращает schema: null, админка показывает то же
 -- самое, а будущая миграция 014 не отличит накатанную базу от нетронутой и
 -- накатится поверх. Номер здесь общий с рядом SQLite намеренно — миграции
@@ -714,7 +715,7 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO myc_app;
 -- называется psql, а не выдумывает себе версию.
 INSERT INTO schema_migrations (version, name, checksum, applied_at, by_version)
 SELECT
-  16,
+  17,
   'postgres-baseline',
   md5(string_agg(sig, E'\n' ORDER BY sig)),
   (extract(epoch FROM now()) * 1000)::BIGINT,

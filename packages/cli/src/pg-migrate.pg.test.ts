@@ -36,7 +36,7 @@ function baselineAt(version: number): string {
     `$1${version}$2`,
   );
   if (at === DDL) throw new Error("стенд: базовая строка слепка не найдена — проверьте db/schema.postgres.sql");
-  return at;
+  return version < 17 ? at.replace("  syntax_key TEXT COLLATE \"C\" NOT NULL DEFAULT '',\n", "") : at;
 }
 
 let admin: SQL | undefined;
@@ -58,7 +58,7 @@ describe("Postgres догоняет: слепок прошлой версии �
     await app?.close();
     admin ??= new SQL(URL_ENV);
     await admin.unsafe("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
-    // Состояние прошлого релиза: та же схема, номер на единицу меньше.
+    // Состояние прошлого релиза до добавления ключа разбора.
     await admin.unsafe(baselineAt(KNOWN - 1));
     await admin.unsafe("ALTER ROLE myc_app LOGIN PASSWORD 'myc_app_test'");
     await admin.unsafe("GRANT USAGE ON SCHEMA public TO myc_app; GRANT ALL ON ALL TABLES IN SCHEMA public TO myc_app;");
@@ -72,11 +72,20 @@ describe("Postgres догоняет: слепок прошлой версии �
   test("отставание видно по учёту, и накат доводит до нынешнего номера", async () => {
     if (skip !== null) return void console.log(`[skip] ${skip}`);
     expect(await pgSchemaVersion(pg!)).toBe(KNOWN - 1);
+    await admin!.unsafe(`
+      INSERT INTO tenants (id, title, created_at) VALUES ('acme','Acme',1);
+      INSERT INTO code_files (tenant_id, repo_id, path, lang, mtime_ms, size_bytes, file_hash, indexed_at)
+      VALUES ('acme','demo','service.go','go',0,1,'wy:old',0)
+    `);
 
     const first = await migratePostgres(pg!);
     expect(first.from).toBe(KNOWN - 1);
     expect(first.to).toBe(KNOWN);
     expect(first.appliedVersions).toEqual([KNOWN]);
+    const [existing] = await pg!.raw<{ syntax_key: string }>(
+      "SELECT syntax_key FROM code_files WHERE tenant_id = 'acme' AND path = 'service.go'",
+    );
+    expect(existing?.syntax_key).toBe("");
 
     // ПОВТОР НИЧЕГО НЕ МЕНЯЕТ: иначе контейнер, перезапущенный дважды,
     // накатывал бы одно и то же и падал на второй попытке.
@@ -90,6 +99,7 @@ describe("Postgres догоняет: слепок прошлой версии �
     // Узел ровно того вида, который чинит миграция 16: приватный, с автором
     // и без владельца.
     await admin!.unsafe(`
+      UPDATE schema_migrations SET version = 15 WHERE name = 'postgres-baseline';
       INSERT INTO tenants (id, title, created_at) VALUES ('acme','Acme',1);
       SET myc.tenant = 'acme';
       INSERT INTO nodes (id, kind, layer, scope, title, status, priority, content_hash, acl, actor, owner_id, created_at, updated_at)
