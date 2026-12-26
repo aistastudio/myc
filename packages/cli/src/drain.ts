@@ -123,7 +123,7 @@ import { absorbOne, type Session } from "./commands/absorb.ts";
 // store.ts, уже здесь), тяжёлое он тянет динамически внутри обработчиков.
 import { CODE_INDEXED_AT_KEY } from "./commands/code.ts";
 import { modelLikelyPresent } from "./commands/retrieve.ts";
-import { findWorkspaceDb, workspaceDirOfDb } from "./commands/wsfind.ts";
+import { findWorkspaceDb, personalHome, workspaceDirOfDb } from "./commands/wsfind.ts";
 import {
   DEFAULT_READY_WEIGHTS,
   openDriver,
@@ -1167,7 +1167,10 @@ export async function drainAfterCommand(
   // разбирали очередь и не поднимали фон вовсе.
   let dbPath = globals.db;
   if (dbPath === undefined) {
-    const found = findWorkspaceDb(resolve(globals.directory ?? process.cwd()));
+    const found = findWorkspaceDb(
+      resolve(globals.directory ?? process.cwd()),
+      personalHome(globals.env?.MYC_HOME),
+    );
     if (!("dbPath" in found)) return;
     dbPath = found.dbPath;
   }

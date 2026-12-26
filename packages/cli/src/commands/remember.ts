@@ -61,6 +61,7 @@ import {
   flagStr,
   graphFailure,
   openPersonalStore,
+  personalHome,
   personalWorkspaceStatus,
   realStoreDeps,
   type OpenPersonalResult,
@@ -481,10 +482,10 @@ export function createRememberCommand(deps: RememberDeps = realRememberDeps): Co
 
       let h: StoreHandle;
       if (global) {
-        const status = personalWorkspaceStatus();
         const openedPersonal = await deps.openPersonal(ctx);
         if (!openedPersonal.ok) return openedPersonal.failure;
         if (openedPersonal.handle === undefined) {
+          const status = personalWorkspaceStatus(personalHome(ctx.globals.env?.MYC_HOME));
           return failure(
             "ws.not_initialized",
             `personal tier not initialized: no ${status.dbPath}`,

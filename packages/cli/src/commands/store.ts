@@ -970,7 +970,7 @@ function warnBorrowedConfig(
   tomlPath: string,
   slug: string,
 ): void {
-  const around = findWorkspaceDb(startDir);
+  const around = findWorkspaceDb(startDir, personalHome(ctx.globals.env?.MYC_HOME));
   if (!("dbPath" in around) || resolve(around.dbPath) === resolve(dbPath)) return;
   const theirs = join(around.wsDir, ".myc", "workspace.toml");
   if (!existsSync(theirs)) return;
@@ -1024,7 +1024,7 @@ export async function openStore(
       };
     }
   } else {
-    const found = findWorkspaceDb(startDir);
+    const found = findWorkspaceDb(startDir, personalHome(ctx.globals.env?.MYC_HOME));
     if (!("dbPath" in found)) return { ok: false, failure: noWorkspaceFailure(found) };
     dbPath = found.dbPath;
     wsDir = found.wsDir;
@@ -1152,7 +1152,7 @@ export const personalOpenAttempts = { count: 0 };
  */
 export async function openPersonalStore(
   ctx: CommandContext,
-  home: string = personalHome(),
+  home: string = personalHome(ctx.globals.env?.MYC_HOME),
   options?: OpenOptions,
 ): Promise<OpenPersonalResult> {
   personalOpenAttempts.count++;

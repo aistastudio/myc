@@ -280,6 +280,8 @@ export async function callerEnv(
   o: { readonly env?: Env; readonly cwd?: string; readonly execArgv?: readonly string[] } = {},
 ): Promise<CallerEnv> {
   const env = o.env ?? process.env;
+  // Явная карта вызова не загружалась Bun из файлов окружения.
+  if (env !== process.env) return { env, dotenv: [], dropped: [] };
   // Бинарь собран с --no-compile-autoload-dotenv (scripts/build.ts, сторож —
   // launcher.test.ts): execArgv у него пуст, но .env он не грузит.
   if ((o.execArgv ?? process.execArgv).includes("--no-env-file") || Bun.main.startsWith("/$bunfs/")) {
@@ -605,7 +607,7 @@ async function runHandler(ctx: CommandContext): Promise<CommandResult> {
   // Всё ниже — и команда, и слоты, и аренда — читает окружение вызывающего,
   // а не process.env: .env проекта не должен ни дойти до команды, ни
   // переназначить очередь (MYC_HEAVY_SLOTS в .env — чужое решение).
-  const caller = await callerEnv();
+  const caller = await callerEnv({ env: ctx.globals.env });
   const env = caller.env;
   if (caller.dotenv.length > 0) ctx.warn("run.dotenv", dotenvWarning(caller));
   const setting = slotsFor(lane, env);
@@ -631,7 +633,7 @@ async function runHandler(ctx: CommandContext): Promise<CommandResult> {
       });
     }
 
-    const path = queueDbPath();
+    const path = queueDbPath(env.MYC_HOME ?? homedir());
     let db: Database;
     try {
       db = openQueue(path);
@@ -858,14 +860,16 @@ function entryOf(
   };
 }
 
-function queueHandler(ctx: CommandContext): CommandResult {
-  const env: Env = process.env;
+async function queueHandler(ctx: CommandContext): Promise<CommandResult> {
   const laneFlag = ctx.flags.lane;
   const only = typeof laneFlag === "string" ? laneFlag.trim() : undefined;
   if (only !== undefined && !isValidLane(only)) {
     return usage(`bad lane '${only}'`, "a lane is a lowercase name: letters, digits, '-', up to 32 chars");
   }
-  const path = queueDbPath();
+  const caller = await callerEnv({ env: ctx.globals.env });
+  if (caller.dotenv.length > 0) ctx.warn("run.dotenv", dotenvWarning(caller));
+  const env = caller.env;
+  const path = queueDbPath(env.MYC_HOME ?? homedir());
   const db = openQueueIfExists(path);
   if (db === undefined) {
     return { ok: true, data: { db: path, exists: false, lanes: [], removed: [] } satisfies QueueData };

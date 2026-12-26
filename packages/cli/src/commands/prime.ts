@@ -115,8 +115,6 @@ import {
   fmtEstimate,
   fmtLease,
   fmtPriority,
-  personalWorkspaceStatus,
-  personalHome,
   openPersonalStore,
   realStoreDeps,
   repoTarget,

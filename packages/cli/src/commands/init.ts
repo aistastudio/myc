@@ -388,8 +388,8 @@ interface PersonalSummary {
   nodeCount?: number;
 }
 
-function readPersonalSummary(): PersonalSummary {
-  const status = personalWorkspaceStatus();
+function readPersonalSummary(home: string): PersonalSummary {
+  const status = personalWorkspaceStatus(home);
   if (!status.exists) return { dir: status.dir, exists: false };
   let schemaVersion: number | undefined;
   let nodeCount: number | undefined;
@@ -762,8 +762,8 @@ export function createInitCommand(): Command {
         if (sqlite !== undefined) return sqlite;
       }
 
+      const home = personalHome(ctx.globals.env?.MYC_HOME);
       if (flagBool(ctx, "global")) {
-        const home = personalHome();
         const force = flagBool(ctx, "force");
         const wipeMemory = flagBool(ctx, "wipe-memory");
         const status = personalWorkspaceStatus(home);
@@ -784,7 +784,7 @@ export function createInitCommand(): Command {
         }
 
         if (status.exists && !force) {
-          const summary = readPersonalSummary();
+          const summary = readPersonalSummary(home);
           const data: GlobalInitData = {
             dir: status.dir,
             slug: PERSONAL_SLUG,
@@ -933,7 +933,7 @@ export function createInitCommand(): Command {
           adopted: false,
           ...(wiz !== undefined ? { wizard: { applied: wiz.applied, next: wiz.next } } : {}),
           db: { path: dbPath, schemaVersion: existing.schemaVersion, nodeCount: existing.nodeCount },
-          personal: readPersonalSummary(),
+          personal: readPersonalSummary(home),
           ...worktreeData(link),
           next: "myc ready",
           took_ms: Math.max(1, Math.round(performance.now() - t0)),
@@ -1025,7 +1025,7 @@ export function createInitCommand(): Command {
         ...(slugChanged ? { slug_changed: { from: priorSlug!, to: slug, nodes: nodesBefore } } : {}),
         db: { path: dbPath, schemaVersion },
         ...worktreeData(link),
-        personal: readPersonalSummary(),
+        personal: readPersonalSummary(home),
         ...(siteId !== undefined ? { siteId } : {}),
         ...(actor !== undefined ? { actor } : {}),
         next: adopted ? "myc import" : 'myc task "<first task>" -p P1',

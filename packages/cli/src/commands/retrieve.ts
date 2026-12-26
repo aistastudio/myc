@@ -65,6 +65,7 @@ import {
   openPersonalStore,
   openStore,
   parseWorkspaceToml,
+  personalHome,
   personalWorkspaceStatus,
   PERSONAL_SLUG,
   repoTarget,
@@ -638,7 +639,7 @@ export interface RetrieveDeps extends StoreDeps {
    * микросекунды, иначе ленивость теряется ещё до отбора. Необязательный —
    * без него федерация ровно прежняя, два яруса.
    */
-  discoverRepos?(wsDir: string): readonly RepoWorkspace[];
+  discoverRepos?(wsDir: string, personalDbPath: string): readonly RepoWorkspace[];
   /**
    * Открытие соседнего воркспейса; зовётся ТОЛЬКО для прошедших отбор (R3).
    */
@@ -701,8 +702,11 @@ function slugOf(dir: string): string {
   }
 }
 
-export function discoverRepoWorkspaces(wsDir: string): RepoWorkspace[] {
-  const personalDbPath = personalWorkspaceStatus().dbPath;
+export function discoverRepoWorkspaces(
+  wsDir: string,
+  personalDbPath: string = personalWorkspaceStatus().dbPath,
+): RepoWorkspace[] {
+  const personalPath = resolve(personalDbPath);
   let entries: import("node:fs").Dirent[];
   try {
     entries = readdirSync(wsDir, { withFileTypes: true }) as unknown as import("node:fs").Dirent[];
@@ -722,7 +726,7 @@ export function discoverRepoWorkspaces(wsDir: string): RepoWorkspace[] {
     // `MYC_HOME`), попал бы в список дважды: и как личный ярус, и как
     // «репозиторий home». Одна и та же база, открытая двумя источниками, —
     // двойной вес одного факта в RRF и лишнее соединение в бюджете.
-    if (dbPath === personalDbPath) continue;
+    if (dbPath === personalPath) continue;
     out.push({ id: e.name, dir, dbPath, scope: slugOf(dir) });
   }
   out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -1393,13 +1397,16 @@ export async function retrieve(
   // Личный ярус: проверка существования — statSync, не открытие (S41).
   // Его нет на диске — источника нет вовсе, и federatedSearch скажет об этом
   // прежней формулировкой «личный ярус не открыт».
-  if (personalWorkspaceStatus().exists) {
+  const personalStatus = personalWorkspaceStatus(personalHome(ctx.globals.env?.MYC_HOME));
+  if (personalStatus.exists) {
     federationSources.push({
       id: PERSONAL_SLUG,
       kind: "personal",
       scopes: [PERSONAL_SLUG],
       weight: 1.0,
       open: async () => {
+        const existing = openedById.get(PERSONAL_SLUG);
+        if (existing !== undefined) return existing.driver;
         const openedPersonal = await deps.openPersonal(ctx, VECTOR_OPEN);
         if (!openedPersonal.ok) throw new Error(openedPersonal.failure.msg);
         if (openedPersonal.handle === undefined) throw new Error("no personal tier on disk");
@@ -1410,7 +1417,7 @@ export async function retrieve(
   }
 
   // Репозиторные воркспейсы экосистемы (S59): readdir + stat, без открытия.
-  for (const ws of deps.discoverRepos?.(project.wsDir) ?? []) {
+  for (const ws of deps.discoverRepos?.(project.wsDir, personalStatus.dbPath) ?? []) {
     if (ws.dir === project.wsDir) continue; // сам себя соседом не считает
     if (federationSources.some((f) => f.id === ws.id)) continue;
     federationSources.push({
@@ -1422,6 +1429,8 @@ export async function retrieve(
       // это выражается в RRF, и он виден в mode_used.sources[].weight.
       weight: REPO_SOURCE_WEIGHT,
       open: async () => {
+        const existing = openedById.get(ws.id);
+        if (existing !== undefined) return existing.driver;
         if (deps.openRepo === undefined) throw new Error("openRepo is not wired");
         const openedRepo = await deps.openRepo(ctx, ws, VECTOR_OPEN);
         if (!openedRepo.ok) throw new Error(openedRepo.failure.msg);
@@ -1779,6 +1788,6 @@ export async function retrieve(
 }
 
 /** Есть ли личный ярус на диске — для подсказки, без открытия базы. */
-export function personalTierExists(): boolean {
-  return personalWorkspaceStatus().exists;
+export function personalTierExists(ctx: CommandContext): boolean {
+  return personalWorkspaceStatus(personalHome(ctx.globals.env?.MYC_HOME)).exists;
 }

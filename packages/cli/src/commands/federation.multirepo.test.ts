@@ -13,17 +13,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { Database } from "bun:sqlite";
 import { migrate, migrations } from "@myc/store-sqlite";
+import { Diagnostics } from "../diagnostics.ts";
 import { run, type RunResult } from "../index.ts";
 import { Registry } from "../registry.ts";
 import { createInitCommand } from "./init.ts";
 import { createRecallCommand } from "./recall.ts";
 import { createRememberCommand, realRememberDeps } from "./remember.ts";
 import { createSearchCommand } from "./search.ts";
-import { discoverRepoWorkspaces, realRetrieveExtras, type RetrieveDeps } from "./retrieve.ts";
-import { realStoreDeps } from "./store.ts";
+import { discoverRepoWorkspaces, realRetrieveExtras, retrieve, type RetrieveDeps } from "./retrieve.ts";
+import { realStoreDeps, type StoreHandle } from "./store.ts";
 import { expectMsWithinBudget } from "@myc/bench";
 
 let root: string;
@@ -178,6 +179,99 @@ afterEach(() => {
 // ===========================================================================
 
 describe("R3: recall из корня видит репозиторные воркспейсы", () => {
+  test("второй проход с вектором переиспользует и закрывает соединения", async () => {
+    await makeWorkspace(home, { git: false });
+    await makeWorkspace(join(root, "neighbor"));
+    const opened: string[] = [];
+    const closed: string[] = [];
+    const remaining = new Set<StoreHandle>();
+    const track = (id: string, handle: StoreHandle): StoreHandle => {
+      opened.push(id);
+      remaining.add(handle);
+      return {
+        ...handle,
+        close: () => {
+          closed.push(id);
+          remaining.delete(handle);
+          handle.close();
+        },
+      };
+    };
+    const deps: RetrieveDeps = {
+      ...retrieveDeps(),
+      openPersonal: async (ctx, options) => {
+        const out = await realRetrieveExtras.openPersonal(ctx, options);
+        if (!out.ok || out.handle === undefined) return out;
+        return { ok: true, handle: track("me", out.handle) };
+      },
+      openRepo: async (ctx, repo, options) => {
+        const out = await realRetrieveExtras.openRepo(ctx, repo, options);
+        return out.ok ? { ok: true, handle: track(repo.id, out.handle) } : out;
+      },
+      resolveEmbedder: async () => ({ ok: true, embed: async () => new Float32Array(384).fill(0.1) }),
+    };
+    try {
+      const diagnostics = new Diagnostics();
+      const result = await retrieve({
+        args: [],
+        flags: {},
+        globals: { directory: root, env: { MYC_HOME: home }, json: false, ndjson: false, strict: false, quiet: false, color: false },
+        diagnostics,
+        warn: (code, msg) => diagnostics.add(code, msg),
+      }, deps, {
+        text: "isolation",
+        limit: 1,
+        filters: {},
+        mode: "vec",
+        fullFields: false,
+        embedTimeoutMs: 0,
+        federationDeadlineMs: 2000,
+      });
+      expect(result.ok).toBe(true);
+      expect(opened).toEqual(["me", "neighbor"]);
+      expect(closed).toEqual(opened);
+    } finally {
+      for (const handle of remaining) handle.close();
+    }
+  });
+
+  test("создание, запись и поиск личного яруса используют одну базу вызова", async () => {
+    expect((await mycAt(root, "init", "--global")).code).toBe(0);
+    expect(existsSync(join(home, ".myc", "myc.db"))).toBe(true);
+    expect((await mycAt(root, "remember", "--global", "--reach", "project", "federationmarker")).code).toBe(0);
+
+    const workingDir = join(home, "uninitialized");
+    mkdirSync(workingDir);
+    const missing = await mycAt(workingDir, "recall", "federationmarker");
+    expect(missing.code).toBe(7);
+
+    const found = await jsonAt(root, "recall", "federationmarker", "--mode", "bm25");
+    const fed = found.meta.federation as Federation;
+    if (!checkFederation(fed, ["project", "me"]).includes("me")) {
+      expect(found.data.rows).toContainEqual(expect.objectContaining({ source: "me", title: "federationmarker" }));
+    }
+  });
+
+  test("параллельные вызовы используют каждый свой MYC_HOME", async () => {
+    const personal = join(root, "personal");
+    await makeWorkspace(personal, { git: false });
+    const recall = (mycHome: string) => run(
+      ["-C", root, "recall", "isolation", "--mode", "bm25", "--json"],
+      { registry, env: { MYC_HOME: mycHome } },
+    );
+    const [withPersonal, withoutPersonal] = await Promise.all([
+      recall(relative(process.cwd(), personal)),
+      recall(home),
+    ]);
+    expect([withPersonal.code, withoutPersonal.code]).toEqual([0, 0]);
+    const withTier = JSON.parse(text(withPersonal.stdout)) as Envelope;
+    const withoutTier = JSON.parse(text(withoutPersonal.stdout)) as Envelope;
+    expect(withTier.data.personal_available).toBe(true);
+    checkFederation(withTier.meta.federation as Federation, ["project", "me"]);
+    expect(withoutTier.data.personal_available).toBe(false);
+    checkFederation(withoutTier.meta.federation as Federation, ["project", "personal"]);
+  });
+
   test("факт соседнего репозитория найден и помечен именем его воркспейса", async () => {
     const collector = join(root, "collector");
     await makeWorkspace(collector);

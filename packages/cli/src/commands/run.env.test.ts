@@ -18,10 +18,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliTestEnv } from "@myc/core";
+import { queueDbPath } from "../run-queue.ts";
 import { callerEnv } from "./run.ts";
 
 const MAIN = join(import.meta.dir, "..", "main.ts");
@@ -77,6 +78,13 @@ describe("callerEnv", () => {
     expect(caller.env).toBe(process.env);
   });
 
+  test("явное окружение вызова сохраняется при наличии .env", async () => {
+    const env = { PATH: process.env.PATH, MYC_HOME: home };
+    const caller = await callerEnv({ env, execArgv: [], cwd: withDotenv });
+    expect(caller.env).toBe(env);
+    expect(caller.dotenv).toEqual([]);
+  });
+
   test("в каталоге запуска нет .env-файлов — окружение как есть", async () => {
     const caller = await callerEnv({ execArgv: [], cwd: withoutDotenv });
     expect(caller.dotenv).toEqual([]);
@@ -85,6 +93,31 @@ describe("callerEnv", () => {
 });
 
 describe("`bun main.ts run` в каталоге с .env", () => {
+  test("MYC_HOME из .env не перенаправляет run и queue в другой файл", () => {
+    const project = join(tmp, "queue-project");
+    const callerHome = join(tmp, "caller-home");
+    const dotenvHome = join(tmp, "dotenv-home");
+    mkdirSync(project);
+    mkdirSync(callerHome);
+    writeFileSync(join(project, ".env"), `MYC_HOME=${JSON.stringify(dotenvHome)}\n`);
+    const invoke = (...args: string[]) => Bun.spawnSync([process.execPath, MAIN, ...args], {
+      cwd: project,
+      env: cliTestEnv({ HOME: callerHome }),
+      stderr: "pipe",
+    });
+
+    const run = invoke("run", "--", "true");
+    expect(run.exitCode).toBe(0);
+    expect(existsSync(queueDbPath(callerHome))).toBe(true);
+    expect(existsSync(queueDbPath(dotenvHome))).toBe(false);
+    const queue = invoke("queue", "--json");
+    expect(queue.exitCode).toBe(0);
+    expect(JSON.parse(queue.stdout.toString()).data).toMatchObject({
+      db: queueDbPath(callerHome),
+      exists: true,
+    });
+  });
+
   async function run(bunFlags: readonly string[]): Promise<{ code: number; out: string; err: string }> {
     const script = `printf '%s|%s|%s' "\${${PROBE}:-nothing}" "\${MYC_SHARED_PROBE:-nothing}" "\${MYC_CALLER_PROBE:-nothing}"`;
     const proc = Bun.spawn([process.execPath, ...bunFlags, MAIN, "run", "--", "sh", "-c", script], {

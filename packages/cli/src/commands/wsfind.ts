@@ -17,8 +17,8 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** ~/.myc по умолчанию; MYC_HOME — явный override (тесты, контейнеры, S41). */
-export function personalHome(): string {
-  return process.env.MYC_HOME ?? homedir();
+export function personalHome(override: string | undefined = process.env.MYC_HOME): string {
+  return override ?? homedir();
 }
 
 /**
@@ -198,7 +198,7 @@ export interface WorkspaceNotFound {
  * подъёме СНИЗУ он из проверки исключается — иначе личный ярус молча подменил
  * бы проектный.
  */
-function climb(startDir: string): {
+function climb(startDir: string, boundary: string = resolve(personalHome())): {
   readonly hit: { readonly dbPath: string; readonly wsDir: string } | undefined;
   readonly searched: readonly string[];
   readonly dirs: readonly string[];
@@ -210,7 +210,6 @@ function climb(startDir: string): {
    */
   readonly unmaterialized: string | undefined;
 } {
-  const boundary = resolve(personalHome());
   const searched: string[] = [];
   const dirs: string[] = [];
   let dir = resolve(startDir);
@@ -255,8 +254,12 @@ function climb(startDir: string): {
  * ветке, и `packages/cli` в нём соответствует `packages/cli` в основном.
  * Для одиночного воркспейса в корне разницы нет, для экосистемы (S59) есть.
  */
-export function findWorkspaceDb(startDir: string): WorkspaceFound | WorkspaceNotFound {
-  const local = climb(startDir);
+export function findWorkspaceDb(
+  startDir: string,
+  home: string = personalHome(),
+): WorkspaceFound | WorkspaceNotFound {
+  const boundary = resolve(home);
+  const local = climb(startDir, boundary);
   if (local.hit !== undefined) return local.hit;
 
   const link = firstWorktreeLink(local.dirs);
@@ -264,7 +267,7 @@ export function findWorkspaceDb(startDir: string): WorkspaceFound | WorkspaceNot
     if (!existsSync(link.mainRoot)) {
       return { searched: local.searched, worktree: link, worktreeMiss: "main-missing" };
     }
-    const inMain = climb(mapIntoMain(link, resolve(startDir)));
+    const inMain = climb(mapIntoMain(link, resolve(startDir)), boundary);
     if (inMain.hit !== undefined) return { ...inMain.hit, worktree: link };
     return {
       searched: [...local.searched, ...inMain.searched],

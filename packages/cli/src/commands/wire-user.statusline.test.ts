@@ -387,8 +387,11 @@ describe("классификатор orca", () => {
    */
   test.skipIf(!existsSync(ORCA_CHUNKS))("перенос совпадает с установленным кодом orca", () => {
     const files = readdirSync(ORCA_CHUNKS);
-    const ctl = files.find((f) => /^managed-agent-hook-controls-.*\.js$/.test(f));
-    const pre = files.find((f) => /^managed-home-shell-preflight-.*\.js$/.test(f));
+    // Orca 1.4.271 перенесла эти функции в другие чанки.
+    const ctl = files.find((f) => /^hook-service-.*\.js$/.test(f))
+      ?? files.find((f) => /^managed-agent-hook-controls-.*\.js$/.test(f));
+    const pre = files.find((f) => /^managed-hook-script-write-.*\.js$/.test(f))
+      ?? files.find((f) => /^managed-home-shell-preflight-.*\.js$/.test(f));
     expect(ctl).toBeDefined();
     expect(pre).toBeDefined();
     const c = readText(join(ORCA_CHUNKS, ctl!));

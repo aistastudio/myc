@@ -602,7 +602,7 @@ export function createRecallCommand(deps: RetrieveDeps = realRecallDeps): Comman
         mode_used: o.mode_used,
         tiers: o.tiers,
         federation: o.federation,
-        personal_available: o.tiers.personal || personalTierExists(),
+        personal_available: o.tiers.personal || personalTierExists(ctx),
         session,
         foreign: o.rows.filter((r) => r.reach === "session" && r.reach_session !== session).length,
         unknown_reach: o.rows.filter((r) => r.reach === "unknown").length,

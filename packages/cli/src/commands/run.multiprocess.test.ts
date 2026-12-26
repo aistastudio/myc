@@ -456,14 +456,14 @@ describe("myc queue и вложенный run", () => {
       const waiter = spawnRun({ home }, kid(log, "waiter", 0));
       await until("waiter queued", () => waitingIn(home, waiter.pid));
 
-      // Мёртвая запись: процесс, которого уже нет.
+      // Отдельная полоса: ждущий в heavy тоже чистит мёртвые билеты.
       const gone = Bun.spawn(["true"]);
       await gone.exited;
       const db = openQueue(queueDbPath(home));
       db.query(
         `INSERT INTO run_queue (lane, holder, pid, host, state, enqueued_at, lease_ms, lease_expires,
                                 renewed_at, argv, cwd)
-         VALUES ('heavy', 'dead-holder', ?1, ?2, 'waiting', 1, 30000, ?3, 1, '["dead","cmd"]', '/x')`,
+         VALUES ('inspection', 'dead-holder', ?1, ?2, 'waiting', 1, 30000, ?3, 1, '["dead","cmd"]', '/x')`,
       ).run(gone.pid, (await import("node:os")).hostname(), Date.now() + 60_000);
       db.close();
 
