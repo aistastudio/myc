@@ -87,13 +87,12 @@ export function ensureSwarmSchema(
       ).map((r) => [r.version, r.checksum]),
     );
 
-    for (const version of applied.keys()) {
-      if (version > maxKnown) {
-        throw new SwarmSchemaError(
-          "schema.newer",
-          `database is newer than the swarm schema version this binary knows: ${version} > ${maxKnown}`,
-        );
-      }
+    const newest = Math.max(0, ...applied.keys());
+    if (newest > maxKnown) {
+      throw new SwarmSchemaError(
+        "schema.newer",
+        `database is newer than the swarm schema version this binary knows: ${newest} > ${maxKnown}`,
+      );
     }
 
     const now = Date.now();

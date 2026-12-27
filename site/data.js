@@ -339,8 +339,8 @@ window.MYC_DATA = {
       "source": "docs/reports/REPORT-npm-package.md",
       "measured_here": false
     },
-    "version": "0.6.9",
-    "date": "2026-12-26"
+    "version": "0.6.10",
+    "date": "2026-12-27"
   },
   "roadmap": {
     "command": "bun run site/roadmap.ts",
@@ -1687,17 +1687,17 @@ window.MYC_DATA = {
   },
   "tests": {
     "command": "bun test --timeout 30000",
-    "pass": 4317,
-    "fail": 3,
+    "pass": 4328,
+    "fail": 1,
     "skip": 27,
     "files": 286,
-    "assertions": 38618,
-    "seconds": 862.94,
-    "sources": "3c4a66ae3f9753c6",
-    "date": "2026-12-26",
-    "myc": "0.6.9",
-    "failing_test": "собранный бинарь: пул разбора > падение воркера — отказ команды, а не «готово». (d) цена: лёгкая команда не запускает JS > замер: лёгкая против хука без предфильтра; бюджет prime-хука 30 мс p99. чужая строка (orca) получает те же байты и не держит нашу > молчащая медленная (sleep 3): отрисовка её не ждёт, orca дошла до конца с тем же stdin"
+    "assertions": 38666,
+    "seconds": 801.32,
+    "sources": "052613e6010b4ccb",
+    "date": "2026-12-27",
+    "myc": "0.6.10",
+    "failing_test": "(d) цена: лёгкая команда не запускает JS > замер: лёгкая против хука без предфильтра; бюджет prime-хука 30 мс p99"
   }
 };
-window.MYC_DATA.verified = { at: "2026-12-26T22:02:31.295Z", assertions: 77 };
-window.MYC_DATA.release = "0.6.9";
+window.MYC_DATA.verified = { at: "2026-12-27T22:28:53.378Z", assertions: 77 };
+window.MYC_DATA.release = "0.6.10";

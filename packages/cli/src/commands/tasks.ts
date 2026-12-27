@@ -13,7 +13,7 @@
 
 import { REPO_KEY, commentInput, readRepo, repoReasonText } from "@myc/core";
 import type { JsonValue, NodeKind, NodeRecord } from "@myc/core";
-import { CAVEATS, VERDICTS, type AttemptRecord, type Caveat, type ClassifyResult } from "@myc/swarm";
+import { CAVEATS, SwarmSchemaError, VERDICTS, type AttemptRecord, type Caveat, type ClassifyResult } from "@myc/swarm";
 import { ExitCode } from "../exit.ts";
 import { remoteRun } from "../remote.ts";
 import { scheduleBackgroundSync } from "../sync-bg.ts";
@@ -1605,6 +1605,32 @@ function swarmTableExists(h: StoreHandle): boolean {
  * моделью-самозванкой хуже незакрытой, потому что выглядит учтённой.
  */
 function prepareAttribution(
+  ctx: CommandContext,
+  h: StoreHandle,
+  node: NodeRecord,
+  verdict: string | undefined,
+): PreparedAttribution | CommandFailure {
+  try {
+    return planCloseAttribution(ctx, h, node, verdict);
+  } catch (error) {
+    if (!(error instanceof SwarmSchemaError) || error.code !== "schema.newer") throw error;
+    if (verdict !== undefined || flagStr(ctx, "model") !== undefined) {
+      return failure(
+        "precond.swarm_schema",
+        error.message,
+        ExitCode.PRECOND,
+        "use a myc build that supports this Swarm schema to record attribution",
+      );
+    }
+    return { plan: {
+      kind: "none",
+      skipped: error.message,
+      warn: ["degraded.swarm_schema", `skipped Swarm attempt lookup: ${error.message}`],
+    } };
+  }
+}
+
+function planCloseAttribution(
   ctx: CommandContext,
   h: StoreHandle,
   node: NodeRecord,

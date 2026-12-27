@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { migrate, migrations } from "@myc/store-sqlite";
+import { ensureSwarmSchema, swarmMigrations } from "@myc/swarm";
 import { ExitCode } from "../exit.ts";
 import { run, type RunResult } from "../index.ts";
 import { Registry } from "../registry.ts";
@@ -312,6 +313,41 @@ describe("claim/close", () => {
     const r2 = await myc("close", id);
     expect(r2.code).toBe(ExitCode.OK);
     expect(r2.stdout as string).toContain("already closed");
+  });
+
+  test("новая схема Swarm сохраняется, обычное закрытие освобождает зависимые задачи", async () => {
+    const id = await createTask("блокер с новой схемой Swarm");
+    const dependent = await createTask("зависит от блокера", "--dep", id);
+    expect((await myc("claim", id)).code).toBe(ExitCode.OK);
+    const raw = new Database(db);
+    try {
+      ensureSwarmSchema(raw);
+      const known = Math.max(...swarmMigrations.map(({ version }) => version));
+      raw.run("INSERT INTO swarm_schema_migrations VALUES (?1, 'future', 'x', 1), (?2, 'newest', 'y', 2)", [known + 1, known + 7]);
+      const schema = () => raw.query("SELECT * FROM swarm_schema_migrations ORDER BY version").all();
+      const before = schema();
+
+      for (const flags of [["--verdict", "accepted"], ["--model", "some-model"]]) {
+        const rejected = await mycJson("close", id, "--reason", "готово", ...flags);
+        expect(rejected.code).toBe(ExitCode.PRECOND);
+        expect(rejected.env.error).toMatchObject({ code: "precond.swarm_schema" });
+      }
+      expect(raw.query("SELECT status FROM nodes WHERE id = ?1").get(id)).toEqual({ status: "in_progress" });
+
+      const closed = await mycJson("close", id, "--reason", "готово", "--verify", "tests");
+      expect(closed.code).toBe(ExitCode.OK);
+      expect(closed.env.data).toMatchObject({ status: "closed", unblocked: [dependent], attribution: { recorded: false } });
+      expect(closed.env.warn).toContainEqual({
+        code: "degraded.swarm_schema",
+        msg: `skipped Swarm attempt lookup: database is newer than the swarm schema version this binary knows: ${known + 7} > ${known}`,
+      });
+      const alreadyClosed = await mycJson("close", id, "--reason", "готово", "--verdict", "accepted");
+      expect(alreadyClosed.code).toBe(ExitCode.PRECOND);
+      expect(alreadyClosed.env.error).toMatchObject({ code: "precond.swarm_schema" });
+      expect(schema()).toEqual(before);
+    } finally {
+      raw.close();
+    }
   });
 
   test("ready --claim берёт верхнюю и прячет её из очереди", async () => {

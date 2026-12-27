@@ -363,6 +363,10 @@ myc close <id> [--reason <текст>] [--verify tests|review|human|none]
 Флаги `--verify/--cost-*/--model/--retries` — вход для L4 (самообучение роя).
 Не обязательны; при вызове через MCP заполняются автоматически. `[cross:L4]`
 
+При новой схеме Swarm обычное закрытие сохраняет результат в графе задач и
+выдаёт `degraded.swarm_schema`. Запрос с `--verdict` или `--model` требует
+совместимой схемы Swarm и возвращает `precond.swarm_schema` до записи.
+
 ```
 $ myc close myc-a3f8 --reason "RRF одним SQL-проходом, p99 21 мс на 100k" --verify tests
 closed myc-a3f8 · in_progress 42m · @claude-1
