@@ -84,6 +84,7 @@
       "dependencies": {
         "@myc/cli": "workspace:*",
         "@myc/core": "workspace:*",
+        "@myc/embed": "workspace:*",
         "@myc/store-sqlite": "workspace:*",
       },
     },

@@ -35,13 +35,13 @@ export const WORK_TOOLS: readonly McpToolDef[] = [
   {
     name: "myc_prime",
     description:
-      "Project start packet: ready queue, work in progress, core and recent decisions. " +
-      "Call at session start and again right after context compaction — " +
-      "replaces reading the README, plans and task history.",
+      "Start packet for a session or compaction: ready work and decisions. " +
+      "Use diagnostics=true to check this MCP server and search.",
     inputSchema: {
       type: "object",
       properties: {
         budget: { type: "integer", default: 2000, minimum: 200, maximum: 8000, description: "answer budget in chars" },
+        diagnostics: { type: "boolean", description: "return server, workspace, FTS and vector status instead" },
         ws: WS,
       },
       additionalProperties: false,

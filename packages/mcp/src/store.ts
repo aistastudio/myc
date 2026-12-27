@@ -166,7 +166,7 @@ export function openDriver(
  * подset TOML). Каталог — тот, где лежит база: `<dir>/.myc` при обычном
  * открытии, каталог файла при явном `--db` (memory-dyjt6fafz8j9).
  */
-function workspaceSlug(configDir: string): string {
+export function workspaceSlug(configDir: string): string {
   const tomlPath = join(configDir, "workspace.toml");
   if (!existsSync(tomlPath)) return "myc";
   try {

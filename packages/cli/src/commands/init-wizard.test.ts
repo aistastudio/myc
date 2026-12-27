@@ -282,6 +282,7 @@ test("agent setup: plan is read-only and init applies the selected Rust grammar 
   expect(plan.envelope.data.detected_languages).toEqual([{ id: "py", files: 1 }, { id: "rust", files: 1 }]);
   expect(plan.envelope.data.harnesses).toContain("codex");
   expect(plan.envelope.data.models).toContainEqual(expect.objectContaining({ id: DEFAULT_MODEL_ID, used_by_default: true }));
+  expect(plan.envelope.data.verification).toEqual({ tool: "myc_prime", arguments: { diagnostics: true } });
   expect(existsSync(join(project, ".myc"))).toBe(false);
 
   const invalid = await run("--grammars", "rust,unrecognized-language");

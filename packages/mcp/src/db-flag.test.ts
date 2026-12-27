@@ -134,6 +134,13 @@ describe("myc --db … mcp", () => {
       const init = await s.initialize();
       expect(String(init.result!["instructions"])).toContain("ws=cherry");
 
+      const diagnosis = await s.call("myc_prime", { diagnostics: true });
+      expect(diagnosis.result?.["structuredContent"]).toMatchObject({
+        server: { ...init.result!["serverInfo"], profile: "agent" },
+        workspace: { slug: "cherry", root: cherry, database: cherryDb, scope: "cherry" },
+        fts: { state: "ok" },
+      });
+
       const note = await s.call("myc_update", { id: task, op: "note", note: "заметка через --db" });
       expect(note.result!["isError"], JSON.stringify(note.result)).toBeUndefined();
       const noteId = String(note.result!["structuredContent"]["note_id"] ?? note.result!["structuredContent"]["id"]);

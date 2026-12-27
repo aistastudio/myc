@@ -13,6 +13,7 @@
  */
 
 import { commentInput } from "@myc/core";
+import { renderMcpSearchDiagnostics, type McpSearchDiagnostics } from "./diagnostics.ts";
 import {
   openMcpStore,
   resolveNode,
@@ -47,6 +48,7 @@ export interface DispatchDeps {
   readonly runCli: RunCli;
   /** Подменяется в тестах; по умолчанию — прямой стор (store.ts). */
   readonly openStore?: (() => Promise<OpenMcpStoreResult>) | undefined;
+  readonly diagnostics?: (() => Promise<McpSearchDiagnostics>) | undefined;
 }
 
 export interface ToolContent {
@@ -290,6 +292,17 @@ async function addNote(
  * из кеша первого, и провал первого экономит второй.
  */
 async function toolPrime(deps: DispatchDeps, args: Args): Promise<CallToolResult> {
+  if (optBool(args, "diagnostics")) {
+    if (deps.diagnostics === undefined) throw new ToolError("precond.diagnostics", "search diagnostics are unavailable");
+    const start = performance.now();
+    const data = await deps.diagnostics();
+    const degraded: string[] = [];
+    if (data.fts.state === "unavailable") degraded.push("degraded.fts");
+    if (data.vector.state === "unavailable") degraded.push("degraded.vector");
+    return textResult(renderMcpSearchDiagnostics(data), {
+      ...data, meta: { took_ms: Math.round(performance.now() - start), degraded },
+    });
+  }
   const budget = optInt(args, "budget", 2000, 200, 8000);
   const argv = ["prime", "--budget", String(budget)];
   const env = await runJson(deps.runCli, argv);

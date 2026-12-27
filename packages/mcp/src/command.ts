@@ -10,6 +10,7 @@ import { run, CLI_VERSION } from "@myc/cli";
 import type { RunOptions, RunResult } from "@myc/cli";
 import { ensureSqliteLibrary, ensureSqliteRuntime } from "@myc/store-sqlite";
 import { createDispatcher, UnknownToolError, type CliOutcome } from "./dispatch.ts";
+import { inspectMcpSearch } from "./diagnostics.ts";
 import { McpServer, serveStdio } from "./server.ts";
 import { openMcpStore } from "./store.ts";
 import { findMcpWorkspace } from "./workspace.ts";
@@ -248,10 +249,7 @@ export function createMcpCommand(registry?: Registry) {
       const runCli = makeRunCli(registry, { directory, db: ctx.globals.db });
       const server = new McpServer({
         tools,
-        // Версия объявляется клиенту в serverInfo и это ЕДИНСТВЕННОЕ место,
-        // где агент видит, какой myc к нему подключён: `myc --version` он не
-        // запускает. Без неё сервер представлялся дефолтом "0.0.0" — то есть
-        // врал про версию всякому клиенту, включая проверку обновлений.
+        // Рукопожатие и диагностика называют версию одного и того же процесса.
         version: CLI_VERSION,
         dispatch: createDispatcher({
           runCli,
@@ -260,6 +258,7 @@ export function createMcpCommand(registry?: Registry) {
           // репозитория экосистемы myc_link и заметки иначе отказывали бы)
           // или названную `--db` — вместе с конфигом рядом с ней.
           openStore: () => openMcpStore(ws.wsDir, { extensions: wantsVector, dbPath: ws.dbPath }),
+          diagnostics: () => inspectMcpSearch(ws, { version: CLI_VERSION, profile }, vectorFailure),
         }),
         instructions: () => buildInstructions(runCli),
       });

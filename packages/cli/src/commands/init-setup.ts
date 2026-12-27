@@ -102,7 +102,11 @@ export async function inspectSetup(dir: string, slug: string, existing: boolean)
     models,
     harnesses: HARNESSES,
     ignored_rules_unavailable_in: unignored.map(({ dir }) => dir),
-    next: "Ask which languages, agent harnesses and embedding model to set up. Then run myc --json init with --grammars, --agents and --embed-model for the confirmed choices.",
+    verification: { tool: "myc_prime", arguments: { diagnostics: true } },
+    next: "Ask which languages, agent harnesses and embedding model to set up. " +
+      "Run myc --json init with --grammars, --agents and --embed-model for the confirmed choices. " +
+      `Semantic search uses ${DEFAULT_MODEL_ID}; select default to prepare that model. ` +
+      "Reconnect MCP if it was started before init. Check the connection with myc_prime {\"diagnostics\":true}.",
   };
 }
 

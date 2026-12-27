@@ -18,6 +18,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cliTestEnv } from "@myc/core";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -142,6 +143,44 @@ describe("myc mcp вне воркспейса", () => {
       expect(((await s.request("tools/list")).result!["tools"] as unknown[]).length).toBe(14);
     } finally {
       await s.close();
+    }
+  }, 30_000);
+
+  test("диагностика различает работающий FTS и недоступные индексы", async () => {
+    const ws = join(root, "probe");
+    mkdirSync(ws);
+    cli("-C", ws, "init", "--slug", "probe");
+    const fact = JSON.parse(cli("-C", ws, "--json", "remember", "The courier uses a silver compass", "--no-absorb")).data;
+    const dbPath = join(ws, ".myc", "myc.db");
+    const s = new Session(ws, {
+      MYC_SQLITE_VEC: join(root, "nonexistent-vec0"),
+      MYC_MODELS_DIR: join(root, "models"),
+    });
+    try {
+      await s.initialize();
+      const diagnose = () => s.request("tools/call", { name: "myc_prime", arguments: { diagnostics: true } });
+      expect((await diagnose()).result?.["structuredContent"]).toMatchObject({
+        fts: { state: "ok" },
+        vector: {
+          state: "unavailable", index: { state: "unavailable" },
+          model: { installed: false }, embedding: { state: "unavailable" },
+        },
+        meta: { degraded: ["degraded.vector"] },
+      });
+      const recall = await s.request("tools/call", { name: "myc_recall", arguments: { query: "silver compass", mode: "bm25" } });
+      expect(recall.result?.["structuredContent"]?.rows).toContainEqual(expect.objectContaining({ id: fact.id }));
+
+      {
+        using db = new Database(dbPath);
+        db.exec("DROP TABLE nodes_fts");
+      }
+      expect((await diagnose()).result?.["structuredContent"]).toMatchObject({
+        fts: { state: "unavailable", detail: expect.stringContaining("nodes_fts") },
+        meta: { degraded: ["degraded.fts", "degraded.vector"] },
+      });
+      expect((await s.request("ping")).result).toEqual({});
+    } finally {
+      expect(await s.close()).toBe(0);
     }
   }, 30_000);
 

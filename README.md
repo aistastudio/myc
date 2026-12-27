@@ -125,13 +125,22 @@ ask for your choices in chat. For example, to set up Rust, Codex and the default
 embedding model, the agent can run:
 
 ```bash
-myc --json init --grammars rust --agents codex --embed-model default
+myc --json init --grammars rust --agents codex --embed-model default --agents-md
 myc code index
 ```
 
 Use `--grammars auto` to fetch grammars for the detected languages or `none`
 to skip that choice. `--agents` accepts a comma-separated list or `none`.
-`--embed-model none` skips downloading a model.
+`--embed-model default` prepares the model used by semantic recall. `none`
+skips the model download.
+
+After setup, reconnect the agent's MCP session if it started before `init`.
+Call `myc_prime` with `{"diagnostics":true}` to verify the running server's
+version, open workspace and database, FTS5, vector index, and local ONNX inference.
+Run `myc reindex` after adding memory to populate the vector index, then use
+`myc_recall` with `mode: "bm25"` or `mode: "vec"` to verify retrieval. Inspect
+`mode_used` to see which search ran on that request. The first vector request
+can start the background embedder and report that it is warming up.
 
 `myc wire` writes only its own files in full and merges JSON configs node by
 node with a `.myc.bak` alongside; `CLAUDE.md` is never touched. Running it twice
