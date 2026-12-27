@@ -120,12 +120,13 @@ Full command list: `myc --help`; details of each: `myc <command> --help`.
 ## Wiring agents
 
 Ask your coding agent to set up myc in the project. It can run `myc --json init --plan`
-to inspect detected languages, available harnesses and model download sizes, then
-ask for your choices in chat. For example, to set up Rust, Codex and the default
-embedding model, the agent can run:
+to inspect detected languages, harnesses, download sizes and setup options. The
+agent can ask in chat about the `AGENTS.md` block, lifecycle hooks and the
+optional Claude Code queue hook. To set up Rust, Codex and the default embedding
+model with the project instructions and hooks, the agent can run:
 
 ```bash
-myc --json init --grammars rust --agents codex --embed-model default --agents-md
+myc --json init --grammars rust --agents codex --embed-model default --agents-md --hooks default
 myc code index
 ```
 
@@ -133,6 +134,16 @@ Use `--grammars auto` to fetch grammars for the detected languages or `none`
 to skip that choice. `--agents` accepts a comma-separated list or `none`.
 `--embed-model default` prepares the model used by semantic recall. `none`
 skips the model download.
+
+`--agents-md` inserts or updates the marked myc block. `--hooks none` skips
+installing lifecycle hooks. `--queue-hook` remains a separate Claude Code
+option. The `wizard.wiring.confirmation_required` field lists the approvals
+the selected hosts may request. In Codex, trust the project and review new or
+changed hooks with `/hooks`. In Claude Code, accept workspace trust and approve
+the project MCP server if prompted. `myc doctor --hooks` reports installation
+and recorded executions after a session.
+In a linked worktree, `init` places the agent files in that worktree and uses
+the shared myc database in the main checkout.
 
 After setup, reconnect the agent's MCP session if it started before `init`.
 Call `myc_prime` with `{"diagnostics":true}` to verify the running server's

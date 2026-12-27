@@ -433,7 +433,7 @@ interface InitData {
   };
   idempotent: boolean;
   /** Что сделал мастер после создания (только при запуске мастера). */
-  wizard?: Pick<WizardApplied, "applied" | "next">;
+  wizard?: Omit<WizardApplied, "warnings">;
   embeddings_ready?: boolean;
   /**
    * Конфиг приехал из git, базы не было — `init` поднял только её. Не
@@ -507,8 +507,13 @@ function wizardLines(w: InitData["wizard"]): string[] {
   if (w === undefined) return [];
   const out: string[] = [""];
   for (const a of w.applied) out.push(`  ✓ wizard         ${a}`);
+  for (const note of w.wiring?.notes ?? []) out.push(`  ! ${note}`);
   for (const n of w.next) out.push(`  → ${n}`);
   return out;
+}
+
+function wizardData({ warnings: _warnings, ...data }: WizardApplied): NonNullable<InitData["wizard"]> {
+  return data;
 }
 
 function renderInitHuman(raw: unknown): string {
@@ -866,6 +871,7 @@ export function createInitCommand(): Command {
         };
       }
       const workspaceDir = link?.mainRoot ?? gitRoot ?? target;
+      const projectDir = link?.worktreeDir ?? workspaceDir;
       const force = flagBool(ctx, "force");
 
       const mycDir = join(workspaceDir, ".myc");
@@ -882,7 +888,7 @@ export function createInitCommand(): Command {
       const configSlug = readConfigSlug(mycDir);
       if (planOnly) {
         const suggestedSlug = requestedSlugFlag ?? configSlug ?? slugify(basename(workspaceDir));
-        const data = await inspectSetup(workspaceDir, suggestedSlug, hadDb);
+        const data = await inspectSetup(workspaceDir, suggestedSlug, hadDb, projectDir);
         return { ok: true, data, meta: { took_ms: Math.round(performance.now() - t0) } };
       }
       const priorSlug = configSlug ?? readDbSlug(dbPath);
@@ -917,7 +923,7 @@ export function createInitCommand(): Command {
         // не требует пересоздания базы.
         const wiz =
           plan !== undefined
-            ? await applyWizardPlan(ctx, plan, { mycDir })
+            ? await applyWizardPlan(ctx, plan, { mycDir, projectDir })
             : undefined;
         for (const w of wiz?.warnings ?? []) ctx.warn(w.code, w.msg);
         const existing = readExistingWorkspace(workspaceDir);
@@ -931,7 +937,7 @@ export function createInitCommand(): Command {
           code_intel: ciData(ci),
           idempotent: true,
           adopted: false,
-          ...(wiz !== undefined ? { wizard: { applied: wiz.applied, next: wiz.next } } : {}),
+          ...(wiz !== undefined ? { wizard: wizardData(wiz) } : {}),
           db: { path: dbPath, schemaVersion: existing.schemaVersion, nodeCount: existing.nodeCount },
           personal: readPersonalSummary(home),
           ...worktreeData(link),
@@ -992,7 +998,7 @@ export function createInitCommand(): Command {
         );
       }
 
-      const wizFinal = plan === undefined ? undefined : await applyWizardPlan(ctx, plan, { mycDir });
+      const wizFinal = plan === undefined ? undefined : await applyWizardPlan(ctx, plan, { mycDir, projectDir });
       for (const w of wizFinal?.warnings ?? []) ctx.warn(w.code, w.msg);
       const graft = detectGraft(workspaceDir);
       const ci = codeIntelOf(workspaceDir);
@@ -1020,7 +1026,7 @@ export function createInitCommand(): Command {
         adopted,
         embeddings_ready: embeddingsReady,
         ...(wizFinal !== undefined
-          ? { wizard: { applied: wizFinal.applied, next: wizFinal.next } }
+          ? { wizard: wizardData(wizFinal) }
           : {}),
         ...(slugChanged ? { slug_changed: { from: priorSlug!, to: slug, nodes: nodesBefore } } : {}),
         db: { path: dbPath, schemaVersion },

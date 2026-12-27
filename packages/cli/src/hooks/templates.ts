@@ -110,12 +110,12 @@ export const HOOK_SPECS: readonly HookSpec[] = [
 const GENERATED = "сгенерирован `myc wire`; правки будут перезаписаны";
 
 /** Один и тот же поиск бинаря во всех трёх helper'ах — чтобы не разъехались. */
-const BIN_LOOKUP = [
+const binLookup = (directory: string) => [
   "function bin() {",
   "  const env = process.env.MYC_BIN;",
   "  if (env && existsSync(env)) return env;",
   '  for (const p of ["node_modules/.bin/myc", "dist/myc", ".myc/bin/myc"]) {',
-  "    const abs = join(DIR, p);",
+  `    const abs = join(${directory}, p);`,
   "    if (existsSync(abs)) return abs;",
   "  }",
   '  const home = join(process.env.HOME ?? "", ".myc/bin/myc");',
@@ -123,6 +123,7 @@ const BIN_LOOKUP = [
   '  return "myc"; // PATH; если и там нет — spawnSync вернёт ошибку, и мы выйдем 0',
   "}",
 ].join("\n");
+const BIN_LOOKUP = binLookup("DIR");
 
 export interface HelperOptions {
   readonly events: readonly HookEvent[];
@@ -457,8 +458,9 @@ export function withUserScopeGuard(helper: string, selfDir: string, mark: string
  *    поле тоже в секундах — прежде здесь стояло «в миллисекундах», и wire
  *    писал Claude Code хуки с таймаутом в 1000 раз длиннее задуманного,
  *    см. hostTimeoutSeconds в commands/wire.ts). Команда исполняется ЧЕРЕЗ SHELL и с
- *    cwd = каталог проекта — проверено живьём (`cwd=<проект>` в хуке при
- *    относительной команде `node .codex/myc-hooks.mjs`). Подстановка
+ *    cwd = рабочий каталог сессии, в том числе подкаталог. Команда
+ *    ищет helper от корня git, затем в основном дереве linked worktree.
+ *    Подстановка
  *    `\${…}` в команде для SessionStart НЕ работает («hook input placeholder
  *    was not found», хук молча не запускается), поэтому путь относительный.
  *
@@ -501,12 +503,8 @@ export function withUserScopeGuard(helper: string, selfDir: string, mark: string
  *    (проверено: тот же файл до доверия не сработал ни разу, после — сработал).
  */
 export const CODEX_NEEDS_REVIEW =
-  "Codex runs a hook only after two human approvals: the project must be " +
-  "trusted (codex asks about it on the first run in the directory; in " +
-  "~/.codex/config.toml it is `[projects.\"<path>\"] trust_level = \"trusted\"`), " +
-  "and a new or changed hook must be reviewed (codex greets the session with a " +
-  "\"hooks are new or changed\" screen; until then the hook silently does not run). Check: " +
-  "`myc doctor --hooks` after the first session";
+  "Set project trust in Codex (`trust_level = \"trusted\"`), then review the myc hooks on the " +
+  "\"hooks are new or changed\" screen or with `/hooks`. Check `myc doctor --hooks` after the first session.";
 
 export const CODEX_NO_EPISODE =
   "the Codex episode hook no longer goes through `notify`: the only `notify` event " +
@@ -530,12 +528,18 @@ export const CODEX_EVENTS: ReadonlyMap<HookEvent, ClaudeEvent> = new Map([
 
 export const CODEX_HELPER_REL = ".codex/myc-hooks.mjs";
 
-/** Команда записи хука: относительная (cwd хука — проект) и под защитой. */
+/** Сначала дерево сессии; Codex может унаследовать конфиг из основного checkout. */
 export function codexHookCommand(event: HookEvent): string {
-  return (
-    `if [ -f ${CODEX_HELPER_REL} ]; then node ${CODEX_HELPER_REL} ${event}; ` +
-    "else cat >/dev/null 2>&1 || true; fi"
-  );
+  return [
+    'root=$(git rev-parse --show-toplevel 2>/dev/null) || { root=$PWD; ' +
+      'while [ "$root" != / ] && [ ! -f "$root/.myc/myc.db" ]; do root=$(dirname "$root"); done; ' +
+      '[ "$root" != / ] || root=$PWD; }',
+    `hook="$root/${CODEX_HELPER_REL}"`,
+    `if [ ! -f "$hook" ] && [ -f "$root/.git" ]; then ` +
+      `main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p'); ` +
+      `[ -n "$main" ] && hook="$main/${CODEX_HELPER_REL}"; fi`,
+    `if [ -f "$hook" ]; then exec node "$hook" ${event}; else cat >/dev/null 2>&1 || true; fi`,
+  ].join("; ");
 }
 
 export function codexHelper(opts: HelperOptions): string {
@@ -559,6 +563,7 @@ export function codexHelper(opts: HelperOptions): string {
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const EV = process.argv[2];
 
@@ -567,14 +572,16 @@ try {
   payload = JSON.parse(readFileSync(0, "utf8") || "{}");
 } catch {}
 
-// Codex зовёт хук из каталога проекта и кладёт его же в payload.cwd.
+// Поиск локальной сборки начинается в дереве установки helper, а myc
+// запускается в каталоге сессии (он может быть внутри связанного worktree).
 const DIR = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
+const INSTALL_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 const LIMIT = {
 ${limits}
 }[EV] ?? 2000;
 
-${BIN_LOOKUP}
+${binLookup("INSTALL_ROOT")}
 
 const ARGS = {
 ${args}

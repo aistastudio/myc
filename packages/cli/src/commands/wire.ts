@@ -75,6 +75,7 @@ import {
   type HookEvent,
   type HookSpec,
 } from "../hooks/templates.ts";
+import { LIFECYCLE_HOOKS_FLAG, setupConfirmations, type SetupConfirmation } from "../hooks/setup.ts";
 import {
   QUEUE_ENV,
   QUEUE_HELPER_MARK,
@@ -888,7 +889,9 @@ function planRootMcp(plan: Plan, o: WireOptions): void {
 function planClaude(plan: Plan, o: WireOptions): void {
   const specs = HOOK_SPECS.filter((s) => o.events.includes(s.event));
   const settings = ".claude/settings.json";
-  planOwnFile(plan, o.root, ".claude/helpers/myc-hooks.mjs", claudeHelper({ events: o.events, hookOutput: o.hookOutput }));
+  if (specs.length > 0) {
+    planOwnFile(plan, o.root, ".claude/helpers/myc-hooks.mjs", claudeHelper({ events: o.events, hookOutput: o.hookOutput }));
+  }
   planOwnFile(plan, o.root, ".claude/skills/myc/SKILL.md", skillMd());
   const queue = planQueueHook(plan, o, settings);
   const perms: PermissionPlan = {
@@ -898,7 +901,13 @@ function planClaude(plan: Plan, o: WireOptions): void {
   planJsonMerge(plan, o.root, settings, (source) => {
     const extra = queue === null ? [] : [{ event: "PreToolUse", entry: queue }];
     const base = mergeClaudeSettings(source, specs, o.mode, settings, extra, perms);
-    return base.conflicts.length > 0 ? base : withStatusLine(base, o, settings);
+    if (base.conflicts.length > 0) return base;
+    if (specs.length > 0) return withStatusLine(base, o, settings);
+    // Keep ownership of any lifecycle hooks installed by an earlier wire run.
+    const hooks = asRecord(source.value["hooks"]);
+    const existing = HOOK_SPECS.filter((spec) => asArray(hooks[spec.claudeEvent]).some(isOurHookEntry));
+    const nodes = [...base.nodes, ...existing.map((spec) => `hooks.${spec.claudeEvent}`)];
+    return withStatusLine({ ...base, nodes }, o, settings);
   });
   // Пользовательский слой wire не пишет (D10), но широкое правило там —
   // тот же обход, что было наше прежнее, и молчать о нём нельзя.
@@ -1135,7 +1144,7 @@ function planCodex(plan: Plan, o: WireOptions): void {
   // блок — надо снять свой старый, иначе у всех, кто настроился раньше,
   // на каждом ходу продолжит запускаться хук, который пишет `empty` и
   // выдаёт пустоту за здоровье в `myc doctor`.
-  if (hasBlock(next, TOML_NOTIFY_START, TOML_NOTIFY_END)) {
+  if (o.events.length > 0 && hasBlock(next, TOML_NOTIFY_START, TOML_NOTIFY_END)) {
     next = removeBlock(next, TOML_NOTIFY_START, TOML_NOTIFY_END);
     plan.notes.push(
       `${rel}: removed our old notify on .codex/myc-notify.mjs — ${CODEX_NO_EPISODE}. ` +
@@ -1186,7 +1195,9 @@ function planOpencode(plan: Plan, o: WireOptions): void {
       "opencode: status line not installed — there is no config key for it, the TUI draws its own line",
     );
   }
-  planOwnFile(plan, o.root, ".opencode/plugin/myc.ts", opencodePlugin({ events: o.events, hookOutput: o.hookOutput }));
+  if (o.events.length > 0) {
+    planOwnFile(plan, o.root, ".opencode/plugin/myc.ts", opencodePlugin({ events: o.events, hookOutput: o.hookOutput }));
+  }
   planJsonMerge(plan, o.root, "opencode.json", (source) => {
     const value = { ...source.value };
     if (!source.exists) value["$schema"] = OPENCODE_SCHEMA;
@@ -1220,12 +1231,9 @@ function planOpencode(plan: Plan, o: WireOptions): void {
  */
 function planKimi(plan: Plan, o: WireOptions): void {
   planOwnFile(plan, o.root, ".kimi-code/skills/myc/SKILL.md", skillMd());
-  planOwnFile(
-    plan,
-    o.root,
-    ".kimi-code/myc-hooks.mjs",
-    kimiHelper({ events: o.events, hookOutput: o.hookOutput }),
-  );
+  if (o.events.length > 0) {
+    planOwnFile(plan, o.root, ".kimi-code/myc-hooks.mjs", kimiHelper({ events: o.events, hookOutput: o.hookOutput }));
+  }
   planJsonMerge(plan, o.root, ".kimi-code/mcp.json", (source) => {
     const value = { ...source.value };
     const servers = asRecord(value["mcpServers"]);
@@ -1240,6 +1248,7 @@ function planKimi(plan: Plan, o: WireOptions): void {
         "but only in the user's tui.toml, and myc does not write outside the project",
     );
   }
+  if (o.events.length === 0) return;
   plan.notes.push(
     "Kimi reads hooks only from ~/.kimi-code/config.toml — it has no project config, " +
       "and myc does not write outside the project. The skill and MCP are already in place; to also get prime at " +
@@ -1279,12 +1288,9 @@ function planMimo(plan: Plan, o: WireOptions): void {
     );
   }
   planOwnFile(plan, o.root, ".mimocode/skills/myc/SKILL.md", skillMd());
-  planOwnFile(
-    plan,
-    o.root,
-    ".mimocode/plugin/myc.ts",
-    mimoPlugin({ events: o.events, hookOutput: o.hookOutput }),
-  );
+  if (o.events.length > 0) {
+    planOwnFile(plan, o.root, ".mimocode/plugin/myc.ts", mimoPlugin({ events: o.events, hookOutput: o.hookOutput }));
+  }
   planJsonMerge(plan, o.root, ".mimocode/mimocode.json", (source) => {
     const value = { ...source.value };
     if (!source.exists) value["$schema"] = MIMOCODE_SCHEMA;
@@ -1319,13 +1325,16 @@ function planMimo(plan: Plan, o: WireOptions): void {
  */
 function planMcode(plan: Plan, o: WireOptions): void {
   planOwnFile(plan, o.root, ".minimax/skills/myc/SKILL.md", skillMd());
-  planOwnFile(plan, o.root, MCODE_HELPER_REL, mcodeHelper({ events: o.events, hookOutput: o.hookOutput }));
+  if (o.events.length > 0) {
+    planOwnFile(plan, o.root, MCODE_HELPER_REL, mcodeHelper({ events: o.events, hookOutput: o.hookOutput }));
+  }
   planRootMcp(plan, o);
   if (o.statusLine) {
     plan.notes.push(
       "mcode: status line not installed — this version of wire knows no mcode config key for it",
     );
   }
+  if (o.events.length === 0) return;
   const files = mcodePluginFiles({ events: o.events, hookOutput: o.hookOutput });
   plan.notes.push(
     "mcode reads hooks only from user-level plugins (~/.minimax/plugins — MINIMAX_DATA_DIR ?? " +
@@ -1583,6 +1592,7 @@ const WIRE_FLAGS: readonly FlagSpec[] = [
   { name: "agents", value: "string", description: `${HARNESSES.join(",")} (default: all ${HARNESSES.length})` },
   { name: "dry-run", description: "print every file and change, write nothing" },
   { name: "agents-md", description: "also insert the myc block into AGENTS.md (opt-in)" },
+  LIFECYCLE_HOOKS_FLAG,
   { name: "hook-mode", value: "string", description: "append|replace|skip — what to do when a foreign hook is already there" },
   { name: "hook-output", value: "string", description: "json|text — how the rescue packet reaches the agent (default json)" },
   {
@@ -1727,6 +1737,7 @@ export interface WireData {
   readonly evicted: readonly Evicted[];
   readonly untouched: readonly string[];
   readonly notes: readonly string[];
+  readonly confirmation_required: readonly SetupConfirmation[];
   readonly dry_run: boolean;
   readonly changed: number;
   readonly journal: string | null;
@@ -1813,6 +1824,10 @@ export function createWireCommand(registry: Registry, overrides: Partial<WireDep
       maybeSpawnUpdateCheck();
       const scope = parseScope(ctx);
       if (scope === null) return failure("usage.invalid", "--scope takes project or user", ExitCode.USAGE);
+      const hookSelection = flagStr(ctx, "hooks");
+      if (hookSelection !== undefined && (scope === "user" || (hookSelection !== "default" && hookSelection !== "none"))) {
+        return failure("usage.invalid", "--hooks takes default or none for project wiring", ExitCode.USAGE);
+      }
       if (scope === "user") return wireUser(ctx, registry, deps);
       const root = resolve(ctx.globals.directory ?? process.cwd());
       const agents = parseAgents(flagStr(ctx, "agents"));
@@ -1831,8 +1846,9 @@ export function createWireCommand(registry: Registry, overrides: Partial<WireDep
         return failure("usage.invalid", "--hook-output takes json or text", ExitCode.USAGE);
       }
 
-      const { available, skipped } = availableEvents(registry);
-      if (!available.includes("pre-compact")) {
+      const hooks = hookSelection === "none" ? "none" : "default";
+      const { available, skipped } = hooks === "none" ? { available: [], skipped: [] } : availableEvents(registry);
+      if (hooks === "default" && !available.includes("pre-compact")) {
         return failure(
           "precond.missing_command",
           "no `myc absorb-session` command — nothing to install pre-compact on",
@@ -1993,6 +2009,8 @@ export function createWireCommand(registry: Registry, overrides: Partial<WireDep
         );
       }
 
+      const confirmations = setupConfirmations(agents, hooks);
+      const separateNotes = confirmations.filter(({ harness }) => harness !== "codex" || hooks === "none");
       const data: WireData = {
         root,
         agents,
@@ -2001,7 +2019,8 @@ export function createWireCommand(registry: Registry, overrides: Partial<WireDep
         actions: plan.actions.map((a) => ({ path: a.path, action: a.kind, detail: a.detail })),
         evicted: plan.evicted,
         untouched: plan.untouched,
-        notes: plan.notes,
+        notes: [...plan.notes, ...separateNotes.map(({ instruction }) => instruction)],
+        confirmation_required: confirmations,
         dry_run: dryRun,
         changed,
         journal,

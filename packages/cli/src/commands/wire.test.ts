@@ -84,6 +84,40 @@ describe("Codex: хуки в .codex/hooks.json", () => {
     return JSON.parse(read(".codex/hooks.json")) as Record<string, any>;
   }
 
+  test.skipIf(process.platform === "win32")("Codex resolves the helper from subdirectories and linked worktrees", async () => {
+    const main = join(dir, "main checkout");
+    const linked = join(dir, "linked checkout");
+    mkdirSync(main);
+    function git(...args: string[]) {
+      const result = Bun.spawnSync(["git", "-c", "user.name=test", "-c", "user.email=test@example.test", ...args], { cwd: main });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+    }
+    git("init", "-q");
+    git("commit", "--allow-empty", "-qm", "Initial commit");
+    git("worktree", "add", "-qb", "linked", linked);
+    const wired = await run(["-C", main, "wire", "--agents", "codex"], { registry });
+    expect(wired.code).toBe(0);
+    const config = JSON.parse(readFileSync(join(main, ".codex/hooks.json"), "utf8"));
+    const command: string = config.hooks.SessionStart[0].hooks[0].command;
+    writeFileSync(join(main, ".codex/myc-hooks.mjs"), 'console.log(`main ${process.argv[2]}`)');
+
+    function runHook(cwd: string): string {
+      const result = Bun.spawnSync(["/bin/sh", "-c", command], { cwd, stdin: Buffer.from("{}") });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      return result.stdout.toString().trim();
+    }
+
+    const mainSub = join(main, "src");
+    const linkedSub = join(linked, "src");
+    mkdirSync(mainSub);
+    mkdirSync(linkedSub);
+    expect(runHook(mainSub)).toBe("main session-start");
+    expect(runHook(linkedSub)).toBe("main session-start");
+    mkdirSync(join(linked, ".codex"));
+    writeFileSync(join(linked, ".codex/myc-hooks.mjs"), 'console.log(`linked ${process.argv[2]}`)');
+    expect(runHook(linkedSub)).toBe("linked session-start");
+  });
+
   /**
    * ЕДИНИЦА ТАЙМАУТА — СЕКУНДЫ У ОБОИХ ХОСТОВ. У Codex это `hook.timeout_sec`,
    * у Claude Code 2.1.267 — «Timeout in seconds for this specific command»
@@ -108,7 +142,7 @@ describe("Codex: хуки в .codex/hooks.json", () => {
     // унести в другой проект, срабатывал бы в чужой сессии.
     expect(cmd).not.toContain(dir);
     expect(cmd).toContain(".codex/myc-hooks.mjs");
-    expect(cmd).toContain("[ -f .codex/myc-hooks.mjs ]");
+    expect(cmd).toContain('[ -f "$hook" ]');
   });
 
   test("чужой хук на том же событии — конфликт, и НИЧЕГО не записано", async () => {
@@ -157,6 +191,15 @@ describe("Codex: хуки в .codex/hooks.json", () => {
     expect(notes).toContain("trust_level");
     expect(notes).toContain("hooks are new or changed");
   });
+});
+
+test("--hooks none keeps installed Claude hooks available to unwire", async () => {
+  expect((await myc("wire", "--agents", "claude")).code).toBe(0);
+  const before = read(".claude/settings.json");
+  expect((await myc("wire", "--agents", "claude", "--hooks", "none")).code).toBe(0);
+  expect(read(".claude/settings.json")).toBe(before);
+  expect((await myc("unwire")).code).toBe(0);
+  expect(has(".claude/settings.json")).toBe(false);
 });
 
 describe("resolveMycBin — команда для .mcp.json", () => {

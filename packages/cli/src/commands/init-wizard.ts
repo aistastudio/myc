@@ -25,8 +25,10 @@ import { createInterface } from "node:readline/promises";
 import { DEFAULT_MODEL_ID, MODELS } from "@myc/embed";
 import { HARNESSES } from "@myc/swarm";
 import { ExitCode } from "../exit.ts";
+import type { LifecycleHooks } from "../hooks/setup.ts";
 import { defaultRegistry, type CommandContext, type CommandResult } from "../registry.ts";
 import { flagBool } from "./store.ts";
+import type { WireData } from "./wire.ts";
 
 /** Что выбрал человек. Пусто = не выбиралось; поля применяет applyWizardPlan. */
 export interface WizardPlan {
@@ -41,6 +43,7 @@ export interface WizardPlan {
   /** Пустой список — wire не звать. */
   readonly agents?: readonly string[];
   readonly agentsMd?: boolean;
+  readonly hooks?: LifecycleHooks | undefined;
   readonly statusline?: boolean;
   readonly queueHook?: boolean;
 }
@@ -310,6 +313,7 @@ export interface WizardApplied {
   readonly applied: string[];
   /** Что делать дальше — к строке `next` вывода. */
   readonly next: string[];
+  readonly wiring?: Pick<WireData, "root" | "events" | "skipped_events" | "actions" | "notes" | "confirmation_required">;
   /** Сбои пост-шагов: называются WARN'ом, воркспейс не трогают. */
   readonly warnings: readonly { readonly code: string; readonly msg: string }[];
 }
@@ -382,13 +386,14 @@ export function setTomlKey(mycDir: string, key: string, value: string): void {
 export async function applyWizardPlan(
   ctx: CommandContext,
   plan: WizardPlan,
-  o: { readonly mycDir: string },
+  o: { readonly mycDir: string; readonly projectDir?: string },
   deps: WizardDeps = realWizardDeps,
 ): Promise<WizardApplied> {
   const applied: string[] = [];
   const next: string[] = [];
+  let wiring: WizardApplied["wiring"];
   const warnings: { code: string; msg: string }[] = [];
-  const projectCtx = { ...ctx, globals: { ...ctx.globals, directory: dirname(o.mycDir) } };
+  const projectCtx = { ...ctx, globals: { ...ctx.globals, directory: o.projectDir ?? dirname(o.mycDir) } };
 
   if (plan.codeIntel !== undefined) {
     setTomlKey(o.mycDir, "code_intel", plan.codeIntel);
@@ -440,17 +445,22 @@ export async function applyWizardPlan(
     const r = await deps.runWire(projectCtx, {
       agents: plan.agents.join(","),
       ...(plan.agentsMd === true ? { "agents-md": true } : {}),
+      ...(plan.hooks !== undefined ? { hooks: plan.hooks } : {}),
       ...(plan.statusline === true ? { "status-line": true } : {}),
       ...(plan.queueHook === true ? { "queue-hook": true } : {}),
     });
     if (r.ok) {
       applied.push(`wired: ${plan.agents.join(",")}`);
       next.push("myc ready");
+      if (r.data !== null && r.data !== undefined) {
+        const { root, events, skipped_events, actions, notes, confirmation_required } = r.data as WireData;
+        wiring = { root, events, skipped_events, actions, notes, confirmation_required };
+      }
     } else {
       warnings.push({ code: "wizard.wire", msg: `wire: ${r.msg}` });
     }
   }
 
   if (plan.server !== undefined) next.push("myc sync");
-  return { applied, next, warnings };
+  return { applied, next, warnings, ...(wiring !== undefined ? { wiring } : {}) };
 }

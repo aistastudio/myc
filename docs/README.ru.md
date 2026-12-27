@@ -124,7 +124,7 @@ myc doctor                      # схема, счётчики, хуки — г�
 Rust, Codex и модели эмбеддингов по умолчанию:
 
 ```bash
-myc --json init --grammars rust --agents codex --embed-model default --agents-md
+myc --json init --grammars rust --agents codex --embed-model default --agents-md --hooks default
 myc code index
 ```
 
@@ -132,6 +132,17 @@ myc code index
 загрузку. Для `--agents` можно указать несколько харнесов через запятую или
 `none`. `--embed-model default` готовит модель для семантического поиска, а
 `none` пропускает загрузку модели.
+
+План предлагает отдельно выбрать блок myc в `AGENTS.md` и хуки сессии.
+`--agents-md` вставляет или обновляет блок. `--hooks none` пропускает установку
+хуков сессии. Хук очереди `--queue-hook` остаётся отдельной опцией Claude Code.
+После настройки `wizard.wiring.confirmation_required` перечисляет подтверждения
+на стороне клиента. В Codex примите доверие к проекту и проверьте новые или
+изменённые хуки через `/hooks`. В Claude Code подтвердите доверие и проектный
+MCP, когда клиент их запросит. После запуска `myc doctor --hooks` покажет
+установленные хуки и зарегистрированные срабатывания.
+В связанном worktree `init` пишет файлы агента в это дерево и использует общую
+базу myc из основного checkout.
 
 Если MCP запустился до `init`, переподключите его. Вызов `myc_prime` с
 `{"diagnostics":true}` покажет версию процесса, воркспейс и базу, состояние

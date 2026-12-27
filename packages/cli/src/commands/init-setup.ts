@@ -5,6 +5,7 @@ import { langOf, L1_LANGS, listFiles } from "@myc/code-intel/langs";
 import { HARNESSES } from "@myc/swarm";
 import { ExitCode } from "../exit.ts";
 import type { FlagSpec } from "../flags.ts";
+import { LIFECYCLE_HOOKS_FLAG, setupConfirmations } from "../hooks/setup.ts";
 import type { CommandContext, CommandFailure } from "../registry.ts";
 import type { WizardPlan } from "./init-wizard.ts";
 import { flagBool, flagStr } from "./store.ts";
@@ -15,6 +16,7 @@ export const INIT_SETUP_FLAGS: readonly FlagSpec[] = [
   { name: "embed-model", value: "string", description: "download an embedding model: default, none, or a model id" },
   { name: "agents", value: "string", list: true, description: `wire harnesses: all, none, or ${HARNESSES.join(", ")}` },
   { name: "agents-md", description: "with --agents: insert the myc instructions into AGENTS.md" },
+  LIFECYCLE_HOOKS_FLAG,
   { name: "status-line", description: "with --agents: install the Claude Code status line" },
   { name: "queue-hook", description: "with --agents: route supported heavy commands through myc run" },
 ];
@@ -60,12 +62,16 @@ export function setupFromFlags(ctx: CommandContext): WizardPlan | CommandFailure
     return invalid(`invalid --agents value "${rawAgents}"`);
   }
   const agentsMd = flagBool(ctx, "agents-md");
+  const hooks = flagStr(ctx, "hooks");
+  if (hooks !== undefined && hooks !== "default" && hooks !== "none") {
+    return invalid("--hooks takes default or none");
+  }
   const statusline = flagBool(ctx, "status-line");
   const queueHook = flagBool(ctx, "queue-hook");
-  if (agents === undefined && (agentsMd || statusline || queueHook)) {
-    return invalid("--agents-md, --status-line and --queue-hook require selected harnesses via --agents");
+  if (agents === undefined && (agentsMd || hooks !== undefined || statusline || queueHook)) {
+    return invalid("--agents-md, --hooks, --status-line and --queue-hook require selected harnesses via --agents");
   }
-  return { grammars, embedModel, agents, agentsMd, statusline, queueHook };
+  return { grammars, embedModel, agents, agentsMd, hooks, statusline, queueHook };
 }
 
 export async function detectSetupLanguages(dir: string) {
@@ -85,9 +91,9 @@ export async function detectSetupLanguages(dir: string) {
   };
 }
 
-export async function inspectSetup(dir: string, slug: string, existing: boolean) {
+export async function inspectSetup(dir: string, slug: string, existing: boolean, agentDir = dir) {
   const [{ languages, unignored }, grammars, models] = await Promise.all([
-    detectSetupLanguages(dir),
+    detectSetupLanguages(agentDir),
     grammarStates(),
     Promise.all(Object.values(MODELS).map(async (model) => ({
       id: model.id, languages: model.languages, bytes: model.files.reduce((sum, file) => sum + file.bytes, 0),
@@ -96,15 +102,25 @@ export async function inspectSetup(dir: string, slug: string, existing: boolean)
   ]);
   return {
     setup_plan: true as const,
-    dir, slug, existing,
+    dir, slug, existing, agent_dir: agentDir,
     detected_languages: languages,
     grammars: grammars.map(({ grammar, langs, bytes, status }) => ({ id: grammar, languages: langs, bytes, status })),
     models,
     harnesses: HARNESSES,
+    agent_options: {
+      agents_md: { flag: "--agents-md", default: false },
+      hooks: { flag: "--hooks", choices: ["default", "none"], default: "default" },
+      queue_hook: { flag: "--queue-hook", default: false, harness: "claude" },
+      confirmation_required: setupConfirmations(HARNESSES, "default"),
+    },
     ignored_rules_unavailable_in: unignored.map(({ dir }) => dir),
     verification: { tool: "myc_prime", arguments: { diagnostics: true } },
-    next: "Ask which languages, agent harnesses and embedding model to set up. " +
-      "Run myc --json init with --grammars, --agents and --embed-model for the confirmed choices. " +
+    next: "Ask which languages, agent harnesses and embedding model to set up. For the selected harnesses, " +
+      "ask whether to write the myc block in AGENTS.md and install project lifecycle hooks. " +
+      "For Claude Code, also offer the optional build and test queue hook. " +
+      "Explain the host confirmations for the selected setup. Run myc --json init with --grammars, --agents " +
+      "and --embed-model. With selected harnesses, pass --agents-md, --hooks default or none, and --queue-hook " +
+      "according to the confirmed choices. " +
       `Semantic search uses ${DEFAULT_MODEL_ID}; select default to prepare that model. ` +
       "Reconnect MCP if it was started before init. Check the connection with myc_prime {\"diagnostics\":true}.",
   };
@@ -113,8 +129,10 @@ export async function inspectSetup(dir: string, slug: string, existing: boolean)
 export function renderSetup(data: Awaited<ReturnType<typeof inspectSetup>>): string {
   const languages = data.detected_languages.map(({ id, files }) => `${id} (${files})`).join(", ");
   return `${data.dir} · slug=${data.slug}\n` +
+    (data.agent_dir === data.dir ? "" : `Agent files and language detection: ${data.agent_dir}\n`) +
     `Detected languages: ${languages || "none"}\n` +
     `Harnesses: ${data.harnesses.join(", ")}\n` +
     `Models: ${data.models.map(({ id, used_by_default }) => `${id}${used_by_default ? " (default)" : ""}`).join(", ")}\n` +
+    data.agent_options.confirmation_required.map(({ instruction }) => `  ! ${instruction}\n`).join("") +
     `${data.next}\n`;
 }

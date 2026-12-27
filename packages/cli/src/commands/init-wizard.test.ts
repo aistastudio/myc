@@ -9,7 +9,7 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_MODEL_ID } from "@myc/embed";
@@ -283,16 +283,24 @@ test("agent setup: plan is read-only and init applies the selected Rust grammar 
   expect(plan.envelope.data.harnesses).toContain("codex");
   expect(plan.envelope.data.models).toContainEqual(expect.objectContaining({ id: DEFAULT_MODEL_ID, used_by_default: true }));
   expect(plan.envelope.data.verification).toEqual({ tool: "myc_prime", arguments: { diagnostics: true } });
+  expect(plan.envelope.data.agent_options).toMatchObject({
+    agents_md: { flag: "--agents-md", default: false },
+    hooks: { flag: "--hooks", choices: ["default", "none"] },
+    queue_hook: { flag: "--queue-hook", harness: "claude" },
+  });
   expect(existsSync(join(project, ".myc"))).toBe(false);
 
   const invalid = await run("--grammars", "rust,unrecognized-language");
   expect(invalid.envelope.error.code).toBe("usage.setup");
   expect(existsSync(join(project, ".myc"))).toBe(false);
 
-  const applied = await run("--grammars", "rust", "--grammars", "rs", "--agents", "codex", "--embed-model", "none", "--agents-md");
+  const applied = await run("--grammars", "rust", "--grammars", "rs", "--agents", "codex", "--embed-model", "none", "--agents-md", "--hooks", "default");
   expect(applied.exit).toBe(0);
   expect(applied.envelope.data.wizard.applied).toEqual(["code grammars: rust,rs", "wired: codex"]);
   expect(applied.envelope.data.wizard.next).toContain("myc code index");
+  expect(applied.envelope.data.wizard.wiring.confirmation_required.map(({ step }: { step: string }) => step))
+    .toEqual(["project_trust", "hook_review"]);
+  expect(applied.envelope.data.wizard.wiring.actions.map(({ path }: { path: string }) => path)).toContain(".codex/hooks.json");
   expect(existsSync(join(project, ".myc", "myc.db"))).toBe(true);
   expect(existsSync(join(project, ".codex", "config.toml"))).toBe(true);
   expect(existsSync(join(project, "AGENTS.md"))).toBe(true);
@@ -303,6 +311,63 @@ test("agent setup: plan is read-only and init applies the selected Rust grammar 
   expect(repeated.exit).toBe(0);
   expect(repeated.envelope.data.idempotent).toBe(true);
   expect(repeated.envelope.data.wizard.applied).toEqual(["code grammars"]);
+}, 15_000);
+
+test("agent setup: MCP and skills can be wired without lifecycle hooks or edits to AGENTS.md", async () => {
+  const project = mycDir();
+  const instructions = "# Existing instructions\n";
+  writeFileSync(join(project, "AGENTS.md"), instructions);
+  const env = { ...spawnEnv(), HOME: project, MYC_HOME: project, MYC_DRAIN: "0" };
+  const run = (...flags: string[]) => Bun.spawnSync([process.execPath, CLI_ENTRY, "--json", "init", ...flags], { cwd: project, env });
+  expect(JSON.parse(run("--hooks", "none").stdout.toString()).error.code).toBe("usage.setup");
+  const result = run("--agents", "claude,codex", "--hooks", "none");
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const { data: { wizard } } = JSON.parse(result.stdout.toString());
+  expect(wizard.wiring.events).toEqual([]);
+  expect(wizard.wiring.skipped_events).toEqual([]);
+  expect(wizard.wiring.confirmation_required.map(({ step }: { step: string }) => step))
+    .toEqual(["project_trust", "project_trust", "mcp_approval"]);
+  expect(existsSync(join(project, ".codex", "config.toml"))).toBe(true);
+  expect(existsSync(join(project, ".mcp.json"))).toBe(true);
+  expect(existsSync(join(project, ".claude", "skills", "myc", "SKILL.md"))).toBe(true);
+  expect(existsSync(join(project, ".codex", "hooks.json"))).toBe(false);
+  expect(existsSync(join(project, ".claude", "helpers", "myc-hooks.mjs"))).toBe(false);
+  expect(readFileSync(join(project, "AGENTS.md"), "utf8")).toBe(instructions);
+}, 15_000);
+
+test("agent setup: worktree gets agent files and keeps the shared workspace database", () => {
+  const root = realpathSync(mycDir());
+  const main = join(root, "main");
+  const linked = join(root, "linked");
+  mkdirSync(main);
+  const env = { ...spawnEnv(), HOME: root, MYC_HOME: root, MYC_DRAIN: "0" };
+  function git(...args: string[]) {
+    const result = Bun.spawnSync(["git", "-c", "user.name=test", "-c", "user.email=test@example.test", ...args], { cwd: main, env });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  }
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "Initial commit");
+  git("worktree", "add", "-qb", "linked", linked);
+  const sub = join(linked, "src");
+  mkdirSync(sub);
+  writeFileSync(join(sub, "main.go"), "package main\n");
+
+  function init(...flags: string[]) {
+    const result = Bun.spawnSync([process.execPath, CLI_ENTRY, "--json", "init", ...flags], { cwd: sub, env });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return JSON.parse(result.stdout.toString()).data;
+  }
+  expect(init("--plan")).toMatchObject({ dir: main, agent_dir: linked, detected_languages: [{ id: "go", files: 1 }] });
+  expect(init("--agents", "codex,claude", "--agents-md", "--hooks", "default")).toMatchObject({
+    dir: main,
+    db: { path: join(main, ".myc", "myc.db") },
+    wizard: { wiring: { root: linked } },
+  });
+  for (const path of ["AGENTS.md", ".codex/hooks.json", ".claude/settings.json"]) {
+    expect(existsSync(join(linked, path))).toBe(true);
+    expect(existsSync(join(main, path))).toBe(false);
+  }
+  expect(existsSync(join(linked, ".myc", "myc.db"))).toBe(false);
 }, 15_000);
 
 function spawnEnv(): Record<string, string> {
