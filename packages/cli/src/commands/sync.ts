@@ -71,6 +71,11 @@ function failure(code: string, msg: string, exit: ExitCode, hint?: string): Comm
   return { ok: false, code, msg, exit, ...(hint === undefined ? {} : { hint }) };
 }
 
+function sameWatermarks(a: Watermarks, b: Watermarks): boolean {
+  const entries = Object.entries(a);
+  return entries.length === Object.keys(b).length && entries.every(([site, clock]) => b[site] === clock);
+}
+
 export function renderSyncHuman(raw: unknown): string {
   const d = raw as SyncData;
   const head = d.dry
@@ -289,6 +294,7 @@ export function createSyncCommand(deps: StoreDeps = realStoreDeps): Command {
             );
           }
 
+          if (!dry) h.store.syncRepairBirthScopes(h.scope);
           let ours: Watermarks = h.store.syncWatermarks(h.scope);
           let theirs: Watermarks = {};
           let pushed = 0;
@@ -306,10 +312,12 @@ export function createSyncCommand(deps: StoreDeps = realStoreDeps): Command {
 
           while (rounds < SYNC_MAX_ROUNDS) {
             rounds++;
+            const sent = toSend;
+            const have = ours;
             const answer = await client.sync({
               site_id: h.store.siteId,
-              have: ours,
-              ops: toSend as readonly unknown[],
+              have,
+              ops: sent as readonly unknown[],
               ...(pushOnly ? { want: false } : {}),
               ...(dry ? { dry: true } : {}),
             });
@@ -319,7 +327,7 @@ export function createSyncCommand(deps: StoreDeps = realStoreDeps): Command {
               watermarks?: Watermarks;
               more?: boolean;
             };
-            pushed += toSend.length;
+            pushed += sent.length;
             peerSite = data.site_id ?? peerSite;
             theirs = data.watermarks ?? {};
             const incoming = (data.ops ?? []) as Op[];
@@ -327,7 +335,7 @@ export function createSyncCommand(deps: StoreDeps = realStoreDeps): Command {
             more = data.more === true;
 
             if (incoming.length > 0 && !dry) {
-              const r = h.store.applyOps(sortOps(incoming), 0);
+              const r = h.store.applyOps(sortOps(incoming), 0, h.scope);
               applied += r.applied;
               duplicate += r.duplicate;
               stale += r.stale;
@@ -349,6 +357,14 @@ export function createSyncCommand(deps: StoreDeps = realStoreDeps): Command {
               // сдвинутся, и следующий круг прислал бы тот же пакет.
               pushed += toSend.length;
               break;
+            }
+            if (sent.length === toSend.length && sent.every((op, i) => op.op_id === toSend[i]?.op_id)
+              && sameWatermarks(have, ours)) {
+              return failure(
+                "conflict.sync_stalled",
+                `sync made no progress after ${rounds} rounds in workspace '${client.ws}'`,
+                ExitCode.CONFLICT,
+              );
             }
           }
 

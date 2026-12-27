@@ -213,7 +213,12 @@ export function startVizServer(opts: VizServerOptions): VizServer {
     }
 
     const outcome = await runWrite(runCli, built.argv);
-    if (!outcome.ok) return writeResponse(outcome);
+    if (!outcome.ok) {
+      const conflict = target !== undefined && outcome.code === "conflict.version"
+        ? checkIfMatch(db, target, built, body["if_match"])
+        : undefined;
+      return writeResponse(conflict ?? outcome);
+    }
 
     const planWarn = built.warn ?? [];
     const merged: WriteOutcome = {

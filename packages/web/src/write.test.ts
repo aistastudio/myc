@@ -257,6 +257,44 @@ describe("конкурентная правка", () => {
     expect(now["title"]).toBe("первая правка");
   }, 60_000);
 
+  test("одновременные правки одного поля оставляют только правку и эпик победителя", async () => {
+    const w = await makeWorkspace();
+    cleanups.push(() => w.cleanup());
+    const run = cliRunnerFor(w);
+    const id = await makeTask(run, "общая задача");
+    const parents: string[] = [];
+    for (const title of ["эпик A", "эпик B"]) {
+      const created = await run(["epic", title, "--json"]);
+      expect(created.code).toBe(0);
+      parents.push((JSON.parse(created.stdout) as { data: { id: string } }).data.id);
+    }
+    const bothChecked = Promise.withResolvers<void>();
+    let arrivals = 0;
+    const server = startVizServer({ dbPath: w.dbPath, dir: w.dir, port: 0, runCli: async (argv) => {
+      // Both requests must pass the HTTP precheck before either CLI write starts.
+      if (++arrivals === 2) bothChecked.resolve();
+      await bothChecked.promise;
+      return run(argv);
+    } });
+    servers.push(server);
+    const url = server.url.replace(/\/$/, "");
+    const expected = (await get(url, `/api/nodes/${id}`)).body.clk?.title;
+    expect(typeof expected).toBe("string");
+    const edits = ["правка A", "правка B"];
+    const responses = await Promise.all(edits.map((title, i) => post(url, `/api/nodes/${id}`, {
+      title, parent: parents[i], if_match: { title: expected },
+    })));
+    expect(arrivals).toBe(2);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+    const winner = responses.findIndex((response) => response.status === 200);
+    const conflict = responses[1 - winner]!.body;
+    expect(conflict.error?.code).toBe("conflict.version");
+    expect(conflict.conflicts?.[0]?.field).toBe("title");
+    expect((await get(url, `/api/nodes/${id}`)).body.title).toBe(edits[winner]);
+    expect(w.db.query("SELECT dst FROM edges WHERE src = ?1 AND type = 'parent' AND deleted_at IS NULL").all(id))
+      .toEqual([{ dst: parents[winner] }]);
+  }, 20_000);
+
   test("if_match разрешён только для полей самого запроса", async () => {
     const { run, url } = await ws();
     const id = await makeTask(run, "задача");
@@ -439,6 +477,38 @@ describe("POST /api/nodes/:id — перенос между эпиками", () 
 });
 
 describe("движок записи: реестр наполняется сам", () => {
+  test("встроенный Web создаёт, правит и захватывает узел в своей базе при MYC_SERVER", async () => {
+    const w = await makeWorkspace();
+    cleanups.push(() => w.cleanup());
+    let remoteRequests = 0;
+    const remote = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+      remoteRequests++;
+      return new Response("unexpected remote write", { status: 500 });
+    } });
+    const oldServer = process.env.MYC_SERVER;
+    const oldToken = process.env.MYC_TOKEN;
+    process.env.MYC_SERVER = new URL("/probe", remote.url).href;
+    process.env.MYC_TOKEN = "local-test-token";
+    try {
+      const server = startVizServer({ dbPath: w.dbPath, dir: w.dir, port: 0 });
+      servers.push(server);
+      const url = server.url.replace(/\/$/, "");
+      const made = await post(url, "/api/nodes", { kind: "task", title: "локальная задача" });
+      expect([made.status, remoteRequests]).toEqual([200, 0]);
+      const id = String(made.body.data?.id);
+      expect((await post(url, `/api/nodes/${id}`, { title: "локальная правка" })).status).toBe(200);
+      expect((await post(url, `/api/nodes/${id}/op`, { op: "claim" })).status).toBe(200);
+      const node = (await get(url, `/api/nodes/${id}`)).body;
+      expect([node.title, node.status, remoteRequests]).toEqual(["локальная правка", "in_progress", 0]);
+    } finally {
+      if (oldServer === undefined) delete process.env.MYC_SERVER;
+      else process.env.MYC_SERVER = oldServer;
+      if (oldToken === undefined) delete process.env.MYC_TOKEN;
+      else process.env.MYC_TOKEN = oldToken;
+      remote.stop(true);
+    }
+  });
+
   test("сервер, поднятый не бинарём myc, всё равно пишет", async () => {
     // defaultRegistry наполняет main.ts, то есть ТОЛЬКО запуск бинарём. Сервер,
     // встроенный в чужой процесс (тест, скрипт, встраивание), получал пустой

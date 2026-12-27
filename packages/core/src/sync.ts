@@ -191,6 +191,14 @@ const OPLOG_COLUMNS = `seq, op_id, site_id, CAST(hlc AS TEXT) AS hlc, ts_ms, act
                  op, entity, entity_id, field, value, scope, origin`;
 
 export const syncQueries = defineQueries({
+  sync_repair_birth_scopes: {
+    name: "sync_repair_birth_scopes",
+    sql: `UPDATE oplog SET scope = ?1
+          WHERE scope = '' AND origin = 0 AND entity = 'node' AND op = 'set'
+            AND (field IN ('kind', 'layer') OR (field = 'scope' AND value = ?2))
+            AND EXISTS (SELECT 1 FROM nodes WHERE nodes.id = oplog.entity_id AND nodes.scope = ?1)`,
+    params: ["scope", "serialized_scope"],
+  },
   /** Наши воды: по операции с наибольшими часами на каждый сайт. */
   sync_watermarks: {
     name: "sync_watermarks",
@@ -365,6 +373,11 @@ export function* localWatermarks(scope: string): Eff<Watermarks> {
     if (row.hlc !== null) out[row.site_id] = BigInt(row.hlc).toString();
   }
   return out;
+}
+
+/** Recover older replicated birth rows once the node's workspace is known. */
+export function* repairSyncBirthScopes(scope: string): Eff<void> {
+  if (scope !== "") yield* run(syncQueries.sync_repair_birth_scopes, [scope, JSON.stringify(scope)]);
 }
 
 export interface PeerState {

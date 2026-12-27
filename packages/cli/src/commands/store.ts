@@ -1629,6 +1629,9 @@ export function graphFailure(e: unknown): CommandFailure {
     if (code === "graph.not_found") {
       return { ok: false, code: "notfound.node", msg: e.message, exit: ExitCode.NOTFOUND };
     }
+    if (code === "graph.version_conflict") {
+      return { ok: false, code: "conflict.version", msg: e.message, exit: ExitCode.CONFLICT };
+    }
     return { ok: false, code: "usage.invalid", msg: e.message, exit: ExitCode.USAGE };
   }
   throw e;

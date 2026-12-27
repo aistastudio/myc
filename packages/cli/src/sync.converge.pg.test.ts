@@ -67,11 +67,11 @@ function registry(): Registry {
 const call = async (
   dir: string,
   argv: readonly string[],
-  opts: { online?: boolean } = {},
+  opts: { online?: boolean; server?: string } = {},
 ) => {
   const vars: Record<string, string> = {
-    MYC_SERVER: opts.online === true ? `${srv!.url}/${WS}` : "",
-    MYC_TOKEN: opts.online === true ? token : "",
+    MYC_SERVER: opts.server ?? (opts.online === true ? `${srv!.url}/${WS}` : ""),
+    MYC_TOKEN: opts.online === true || opts.server !== undefined ? token : "",
     MYC_ACTOR: "anna",
   };
   const saved = new Map<string, string | undefined>();
@@ -308,5 +308,80 @@ describe("три клиента и сервер", () => {
     expect(edge).toBeDefined();
     // add wins: тег C снятие не видело, значит убрать его оно не могло.
     expect(edge!.deleted).toBe(0);
+  });
+
+  test.each([1, 2, 3])("создание узла доезжает до другой реплики при --max-ops %i", async (limit) => {
+    if (skip !== null) return void console.log(`[skip] ${skip}`);
+    const title = `новая задача, пакет ${limit}`;
+    const id = (await call(client.A, ["task", title])).env.data.id as string;
+    const pushed = await call(client.A, ["sync", "--max-ops", String(limit)], { online: true });
+    expect([pushed.code, pushed.env.data?.incomplete]).toEqual([ExitCode.OK, false]);
+    await syncUntilQuiet(client.B);
+    expect(localSnapshot(client.B).nodes.find((n) => n.id === id)?.title).toBe(title);
+    expect((await serverSnapshot()).nodes.find((n) => n.id === id)?.title).toBe(title);
+    const again = await call(client.A, ["sync", "--max-ops", String(limit)], { online: true });
+    expect([again.code, again.env.data?.pushed, again.env.data?.pulled]).toEqual([ExitCode.OK, 0, 0]);
+  });
+
+  test("обмен возобновляется после обрыва и исправляет старую операцию kind без scope", async () => {
+    if (skip !== null) return void console.log(`[skip] ${skip}`);
+    const title = "задача из оборванного обмена";
+    const id = (await call(client.A, ["task", title])).env.data.id as string;
+    let attempts = 0;
+    const interrupted = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      if (++attempts > 2) return new Response("interrupted", { status: 503 });
+      return fetch(new URL(new URL(req.url).pathname, srv!.url), {
+        method: "POST", headers: req.headers, body: await req.text(),
+      });
+    } });
+    try {
+      const partial = await call(client.A, ["sync", "--max-ops", "1"], { server: new URL(WS, interrupted.url).href });
+      expect(partial.code).not.toBe(ExitCode.OK);
+    } finally {
+      interrupted.stop(true);
+    }
+    const prefix = await admin!.unsafe("SELECT field, scope FROM oplog WHERE entity_id = $1", [id]);
+    expect(prefix).toEqual([{ field: "kind", scope: WS }]);
+    // Reproduce the persisted state left by an older server after that round.
+    await admin!.unsafe("UPDATE nodes SET scope = '' WHERE id = $1", [id]);
+    await admin!.unsafe("UPDATE oplog SET scope = '' WHERE entity_id = $1", [id]);
+
+    const resumed = await call(client.A, ["sync", "--max-ops", "1"], { online: true });
+    expect([resumed.code, resumed.env.data?.incomplete]).toEqual([ExitCode.OK, false]);
+    const scopes = await admin!.unsafe<{ scope: string }[]>("SELECT DISTINCT scope FROM oplog WHERE entity_id = $1", [id]);
+    expect(scopes).toEqual([{ scope: WS }]);
+    await syncUntilQuiet(client.B);
+    expect(localSnapshot(client.B).nodes.find((n) => n.id === id)?.title).toBe(title);
+  });
+
+  test("готовый узел из старого обмена пересылается вместе с операциями рождения", async () => {
+    if (skip !== null) return void console.log(`[skip] ${skip}`);
+    const title = "узел с потерянной областью рождения";
+    const id = (await call(client.A, ["task", title])).env.data.id as string;
+    await syncUntilQuiet(client.A);
+    await admin!.unsafe("UPDATE oplog SET scope = '' WHERE entity_id = $1 AND field IN ('kind', 'layer', 'scope')", [id]);
+
+    await syncUntilQuiet(client.B);
+    expect(localSnapshot(client.B).nodes.find((n) => n.id === id)?.title).toBe(title);
+    const scopes = await admin!.unsafe<{ scope: string }[]>("SELECT DISTINCT scope FROM oplog WHERE entity_id = $1", [id]);
+    expect(scopes).toEqual([{ scope: WS }]);
+  });
+
+  test("сервер без прогресса получает ошибку за два раунда", async () => {
+    if (skip !== null) return void console.log(`[skip] ${skip}`);
+    let requests = 0;
+    const stalled = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+      requests++;
+      const body = await req.json() as { ops: { op_id: string }[] };
+      return Response.json({ ok: true, data: {
+        site_id: "stalled", accepted: body.ops.map(({ op_id }) => op_id), watermarks: {}, ops: [], more: false,
+      } });
+    } });
+    try {
+      const result = await call(client.A, ["sync", "--max-ops", "1"], { server: new URL(WS, stalled.url).href });
+      expect([result.code, result.env.error?.code, requests]).toEqual([ExitCode.CONFLICT, "conflict.sync_stalled", 2]);
+    } finally {
+      stalled.stop(true);
+    }
   });
 });

@@ -182,7 +182,8 @@ export function cliRunner(dir: string, dbPath: string): RunCli {
     // конверт (код 2)» — отказ без причины. Наполняем сами: register по имени
     // идемпотентен, повторный вызов в бинаре ничего не меняет.
     if (defaultRegistry.top.length === 0) registerAll(defaultRegistry);
-    const result = await run([...prefix, ...argv]);
+    const env = { ...process.env, MYC_SERVER: "", MYC_TOKEN: "", MYC_WS: "" };
+    const result = await run([...prefix, ...argv], { env });
     const stdout =
       typeof result.stdout === "string" ? result.stdout : [...result.stdout].join("");
     return { code: result.code, stdout, stderr: result.stderr };
@@ -631,6 +632,12 @@ export function planUpdate(id: string, body: Body): WritePlan | WriteOutcome {
   if (clockFields.length === 0 && !hierarchyTouched) {
     return bad("nothing to update: no fields", `fields: ${UPDATE_FIELDS.join(", ")}, parent`);
   }
+  const parsed = parseIfMatch(clockFields, body["if_match"]);
+  if (!("matches" in parsed)) return parsed;
+  if (parsed.matches.length > 0) {
+    const clocks = Object.fromEntries(parsed.matches.map(({ clock, expected }) => [clock, expected]));
+    argv.push("--if-match", JSON.stringify(clocks));
+  }
   return { argv, clockFields };
 }
 
@@ -742,6 +749,37 @@ export function nodeClocks(db: ReadOnlyDb, id: string): Record<string, string> {
   return out;
 }
 
+interface FieldMatch {
+  readonly field: string;
+  readonly clock: string;
+  readonly expected: string | null;
+}
+
+function parseIfMatch(clockFields: readonly string[], raw: unknown): { matches: FieldMatch[] } | WriteOutcome {
+  const matches: FieldMatch[] = [];
+  if (raw === undefined || raw === null) return { matches };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return bad("'if_match' must be an object {field: clock}");
+  }
+  for (const [field, expected] of Object.entries(raw as Record<string, unknown>)) {
+    const spec = Object.hasOwn(FIELDS, field) ? FIELDS[field] : undefined;
+    if (spec === undefined) {
+      return bad(`if_match: unknown field '${field}'`, `fields: ${UPDATE_FIELDS.join(", ")}`);
+    }
+    if (!clockFields.includes(spec.clock)) {
+      return bad(
+        `if_match: field '${field}' is not written by this request`,
+        "clocks are declared only for the request's fields — CRDT merges the rest",
+      );
+    }
+    if (expected !== null && typeof expected !== "string") {
+      return bad(`if_match: clock for field '${field}' must be a string or null`);
+    }
+    matches.push({ field, clock: spec.clock, expected });
+  }
+  return { matches };
+}
+
 /**
  * Проверка версии ПО ПОЛЯМ, а не по узлу целиком.
  *
@@ -760,28 +798,12 @@ export function checkIfMatch(
   plan: WritePlan,
   raw: unknown,
 ): WriteOutcome | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "object" || Array.isArray(raw)) {
-    return bad("'if_match' must be an object {field: clock}");
-  }
-  const declared = raw as Record<string, unknown>;
+  const parsed = parseIfMatch(plan.clockFields, raw);
+  if (!("matches" in parsed)) return parsed;
+  if (parsed.matches.length === 0) return undefined;
   const current = nodeClocks(db, id);
-  const stale: { field: string; expected: unknown; actual: string | null }[] = [];
-
-  for (const [key, expected] of Object.entries(declared)) {
-    const spec = FIELDS[key];
-    if (spec === undefined) {
-      return bad(`if_match: unknown field '${key}'`, `fields: ${UPDATE_FIELDS.join(", ")}`);
-    }
-    if (!plan.clockFields.includes(spec.clock)) {
-      return bad(
-        `if_match: field '${key}' is not written by this request`,
-        "clocks are declared only for the request's fields — CRDT merges the rest",
-      );
-    }
-    const actual = current[spec.clock] ?? null;
-    if ((expected ?? null) !== actual) stale.push({ field: key, expected: expected ?? null, actual });
-  }
+  const stale = parsed.matches.map(({ field, clock, expected }) => ({ field, expected, actual: current[clock] ?? null }))
+    .filter(({ expected, actual }) => expected !== actual);
   if (stale.length === 0) return undefined;
 
   return refuse(

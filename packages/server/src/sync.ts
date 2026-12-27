@@ -23,6 +23,7 @@ import {
   parseOp,
   parseWatermarks,
   recordPeer,
+  repairSyncBirthScopes,
   runAsync,
   SYNC_MAX_OPS,
   type ApplyCtx,
@@ -129,7 +130,8 @@ export async function syncExchange(
     // принимает (validateSync), поэтому здесь нет и ветки «применить, но не
     // совсем».
     const dry = req.dry === true;
-    if (req.ops.length > 0) await runAsync(applyOps(ctx, req.ops, 0), tx);
+    if (req.ops.length > 0) await runAsync(applyOps(ctx, req.ops, 0, ws), tx);
+    if (!dry) await runAsync(repairSyncBirthScopes(ws), tx);
     const batch =
       req.want === false
         ? { ops: [] as readonly Op[], more: false }

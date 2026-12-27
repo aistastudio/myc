@@ -1143,6 +1143,7 @@ export function* applyOne(
   tally: ApplyTally,
   /** Воркспейс, который пакет назначает узлу: его `set scope`, если он в пакете. */
   scopeHint: ReadonlyMap<string, string> = EMPTY_HINT,
+  replicationScope?: string,
 ): Eff<string | undefined> {
   if (op.op === "edge_add" || op.op === "edge_del") {
     const { src, type, dst } = splitMemoryEdgeKey(op.entity_id);
@@ -1186,7 +1187,7 @@ export function* applyOne(
   // повтор обязан быть пустым применением, а не брошенным в pending.
   if (op.op === "purge") {
     const head = yield* one<NodeHeadRow>(Q.node_head, [op.entity_id]);
-    const scope = head?.scope ?? scopeHint.get(op.entity_id) ?? "";
+    const scope = head?.scope ?? scopeHint.get(op.entity_id) ?? replicationScope ?? "";
     if (!(yield* journal(ctx, op, "node", op.entity_id, scope, origin))) {
       tally.duplicate++;
       yield* unpark(ctx, op.op_id, tally, false);
@@ -1207,7 +1208,8 @@ export function* applyOne(
       op.field === "kind" && typeof op.value === "string"
         ? op.value
         : kindHint.get(op.entity_id);
-    if (yield* materializeNode(ctx, op.entity_id, kind, scopeHint.get(op.entity_id) ?? "")) {
+    const scope = scopeHint.get(op.entity_id) ?? replicationScope ?? "";
+    if (yield* materializeNode(ctx, op.entity_id, kind, scope)) {
       // Родился в этой транзакции: прежних групп — ни контентной, ни по
       // внешней ссылке — у него нет.
       tally.content.set(op.entity_id, null);
@@ -1216,7 +1218,12 @@ export function* applyOne(
     }
   }
   if (head === undefined) return op.entity_id;
-  if (! (yield* journal(ctx, op, "node", op.entity_id, head.scope, origin))) {
+  const scope = head.scope || replicationScope || "";
+  if (! (yield* journal(ctx, op, "node", op.entity_id, scope, origin))) {
+    if (head.scope === "" && scope !== "" && op.op === "set" && (op.field === "kind" || op.field === "layer")) {
+      // Older peers can have accepted the start of this birth without its scope.
+      yield* run(Q.oplog_repair_replayed_birth, [scope, op.op_id, op.entity_id]);
+    }
     tally.duplicate++;
     yield* unpark(ctx, op.op_id, tally, false);
     return undefined;
@@ -1274,6 +1281,8 @@ export function* applyOps(
   ctx: ApplyCtx,
   ops: readonly Op[],
   origin: 0 | 1 = 0,
+  /** Scope selected by the sync endpoint, including batches without `set scope`. */
+  replicationScope?: string,
 ): Eff<ApplyResult & { readonly settled: boolean }> {
   const sorted = [...ops].sort((a, b) => compareClock(a.hlc, a.site_id, b.hlc, b.site_id));
   for (const op of sorted) ctx.ops.clock.recv(op.hlc);
@@ -1300,7 +1309,7 @@ export function* applyOps(
     yield* run(Q.pending_phantoms_delete, []);
   }
   for (const op of sorted) {
-    const needs = yield* applyOne(ctx, op, origin, kindInBatch, tally, scopeInBatch);
+    const needs = yield* applyOne(ctx, op, origin, kindInBatch, tally, scopeInBatch, replicationScope);
     if (needs !== undefined) yield* park(ctx, op, origin, needs, tally);
   }
   if (tally.pendingKnown) yield* drainPending(ctx, tally);

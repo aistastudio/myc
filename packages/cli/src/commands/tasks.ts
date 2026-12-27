@@ -778,6 +778,7 @@ export function createUpdateCommand(deps: StoreDeps = realStoreDeps): Command {
       { name: "acl", value: "string", description: "private|team|restricted|agent" },
       { name: "parent", value: "string", description: "move under this epic" },
       { name: "no-parent", description: "detach from the current epic" },
+      { name: "if-match", value: "string", description: "local field clocks as a JSON object; null expects no clock" },
       {
         name: "anchor",
         value: "string",
@@ -792,6 +793,23 @@ export function createUpdateCommand(deps: StoreDeps = realStoreDeps): Command {
       const idInput = ctx.args[0];
       if (idInput === undefined) {
         return failure("usage.invalid", "id required: myc update <id> [flags]", ExitCode.USAGE);
+      }
+
+      const ifMatchRaw = flagStr(ctx, "if-match");
+      let ifMatch: Record<string, string | null> | undefined;
+      if (ifMatchRaw !== undefined) {
+        const invalid = () => failure("usage.invalid", "--if-match must be a JSON object with string or null clocks", ExitCode.USAGE);
+        try {
+          const value: unknown = JSON.parse(ifMatchRaw);
+          if (typeof value !== "object" || value === null || Array.isArray(value)
+            || Object.values(value).some((clock) => clock !== null && typeof clock !== "string")) return invalid();
+          ifMatch = value as Record<string, string | null>;
+        } catch {
+          return invalid();
+        }
+        if (flagStr(ctx, "anchor") !== undefined) {
+          return failure("usage.invalid", "--if-match cannot be combined with --anchor", ExitCode.USAGE);
+        }
       }
 
       // `--anchor` у update (memory-1ax1pmk6mc3q). Якорь задавался ТОЛЬКО при
@@ -841,6 +859,7 @@ export function createUpdateCommand(deps: StoreDeps = realStoreDeps): Command {
           flagStr(ctx, "tag") !== undefined ? "--tag" : "",
           flagStr(ctx, "acl") !== undefined ? "--acl" : "",
           estimateMin !== undefined ? "--estimate" : "",
+          ifMatch !== undefined ? "--if-match" : "",
         ].filter((x) => x !== "");
         if (local.length > 0) {
           return failure(
@@ -997,11 +1016,6 @@ export function createUpdateCommand(deps: StoreDeps = realStoreDeps): Command {
                 ExitCode.PRECOND,
               );
             }
-            try {
-              h.store.removeEdge(node.id, "parent", current);
-            } catch (e) {
-              return graphFailure(e);
-            }
             parentFrom = current;
             parentTo = null;
             changed.push("parent");
@@ -1022,13 +1036,6 @@ export function createUpdateCommand(deps: StoreDeps = realStoreDeps): Command {
                 ExitCode.PRECOND,
               );
             }
-            try {
-              // Цикл и глубину проверяет замыкание (ClosureError
-              // closure.cycle/closure.depth) — своей копии обхода здесь нет.
-              h.store.addEdge(node.id, "parent", parent.node.id);
-            } catch (e) {
-              return graphFailure(e);
-            }
             parentFrom = current;
             parentTo = parent.node.id;
             changed.push("parent");
@@ -1043,9 +1050,12 @@ export function createUpdateCommand(deps: StoreDeps = realStoreDeps): Command {
         try {
           // Только якорь — узел сам не меняется (якорь это свой узел и ребро).
           updated =
-            Object.keys(patch).length === 0
+            Object.keys(patch).length === 0 && parentTo === undefined && ifMatch === undefined
               ? (h.store.getNode(node.id) ?? node)
-              : h.store.updateNode(node.id, patch);
+              : h.store.updateNode(node.id, patch, {
+                ...(ifMatch !== undefined ? { ifMatch } : {}),
+                ...(parentTo !== undefined ? { parent: parentTo } : {}),
+              });
         } catch (e) {
           return graphFailure(e);
         }

@@ -56,6 +56,8 @@ export type GraphErrorCode =
   | "graph.range"
   /** Узел не найден. */
   | "graph.not_found"
+  /** A conditional update used a stale field clock. */
+  | "graph.version_conflict"
   /**
    * Неразрешимая ничья часов: пара (hlc, site_id) уже занята записью с ДРУГИМ
    * значением, либо op_id уже в оплоге при свежевыделенном seq. Это нарушение
@@ -75,7 +77,7 @@ export class GraphError extends Error {
     this.exit =
       code === "graph.not_found"
         ? EXIT_NOTFOUND
-        : code === "graph.self_edge" || code === "graph.clock_collision"
+        : code === "graph.self_edge" || code === "graph.clock_collision" || code === "graph.version_conflict"
           ? EXIT_CONFLICT
           : EXIT_USAGE;
   }

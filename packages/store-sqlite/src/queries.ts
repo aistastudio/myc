@@ -616,6 +616,10 @@ export class GraphStore {
     return runSync(A.localWatermarks(scope), this.driver);
   }
 
+  syncRepairBirthScopes(scope: string): void {
+    this.driver.tx("immediate", (tx) => runSync(A.repairSyncBirthScopes(scope), tx));
+  }
+
   /** Операции, которых нет у пира, — не больше потолка пакета. */
   syncCollect(
     scope: string,
@@ -778,31 +782,50 @@ export class GraphStore {
    * «то же значение» не несёт информации, но стоит строки в оплоге и сдвига
    * часов поля, из-за которого чужая правка потом молча проиграет LWW.
    */
-  updateNode(id: string, patch: NodePatch): NodeRecord {
-    const current = this.getNode(id, true);
-    if (current === undefined) {
-      throw new GraphError("graph.not_found", `node ${id} not found`);
-    }
-    const kind = assertNodeKind(current.kind);
-    const changed = nodePatchFields(kind, patch).filter(([field, value]) => {
-      const key = attrKeyOf(field);
-      if (key !== undefined) {
-        return JSON.stringify(current.attrs[key]) !== JSON.stringify(value);
+  updateNode(id: string, patch: NodePatch, options: {
+    readonly ifMatch?: Readonly<Record<string, string | null>>;
+    readonly parent?: string | null;
+  } = {}): NodeRecord {
+    return this.driver.tx("immediate", (tx) => {
+      const current = this.getNode(id, true);
+      if (current === undefined) {
+        throw new GraphError("graph.not_found", `node ${id} not found`);
       }
-      return (current as unknown as Record<string, unknown>)[field] !== value;
-    });
-    if (changed.length === 0) return current;
+      const fields = nodePatchFields(assertNodeKind(current.kind), patch);
+      const stale: string[] = [];
+      for (const [field, expected] of Object.entries(options.ifMatch ?? {})) {
+        if (!fields.some(([written]) => written === field)) {
+          throw new GraphError("graph.unknown_field", `if_match: field '${field}' is not written by this request`);
+        }
+        const clock = tx.one<ClockRow>(Q.field_clock_get, [id, field]);
+        const actual = clock === undefined ? null : `${clock.hlc}.${clock.site_id}`;
+        if (expected !== actual) stale.push(field);
+      }
+      if (stale.length > 0) {
+        throw new GraphError("graph.version_conflict", `node ${id} changed since it was read, fields: ${stale.join(", ")}`);
+      }
 
-    this.applyLocal(
-      () => changed.map(([field, value]) => this.ops.set(id, field, value)),
-      id,
-      current.scope,
-    );
-    const after = this.getNode(id, true);
-    if (after === undefined) {
-      throw new GraphError("graph.not_found", `node ${id} vanished during the write`);
-    }
-    return after;
+      if (options.parent === null) {
+        const parent = this.edgesFrom(id, "parent")[0]?.dst;
+        if (parent !== undefined) this.removeEdgeIn(tx, id, "parent", parent);
+      } else if (options.parent !== undefined) {
+        this.addEdgeIn(tx, id, "parent", options.parent, {});
+      }
+
+      const changed = fields.filter(([field, value]) => {
+        const key = attrKeyOf(field);
+        return key !== undefined
+          ? JSON.stringify(current.attrs[key]) !== JSON.stringify(value)
+          : (current as unknown as Record<string, unknown>)[field] !== value;
+      });
+      if (changed.length === 0) return current;
+      this.applyLocalIn(tx, () => changed.map(([field, value]) => this.ops.set(id, field, value)), id, current.scope);
+      const after = this.getNode(id, true);
+      if (after === undefined) {
+        throw new GraphError("graph.not_found", `node ${id} vanished during the write`);
+      }
+      return after;
+    });
   }
 
   /**
@@ -896,6 +919,10 @@ export class GraphStore {
     dst: string,
     opts: AddEdgeOptions = {},
   ): EdgeRecord {
+    return this.driver.tx("immediate", (tx) => this.addEdgeIn(tx, src, type, dst, opts));
+  }
+
+  private addEdgeIn(tx: DbDriver, src: string, type: EdgeKind, dst: string, opts: AddEdgeOptions): EdgeRecord {
     const edgeType = assertEdgeKind(type);
     assertEdgeEndpoints(src, dst);
     const source = this.getNode(src, true);
@@ -908,21 +935,18 @@ export class GraphStore {
     const entityId = edgeEntityId(src, edgeType, dst);
     const attrs = JSON.stringify(opts.attrs ?? {});
 
-    this.driver.tx("immediate", (tx) => {
-      this.syncTail(tx);
-      // `parent` проверяется ниже, замыканием: там факт «dst уже потомок src»
-      // стоит один спуск по parent_closure, а обход был бы лишней работой.
-      if (EDGE_SEMANTICS[edgeType].acyclic && edgeType !== "parent") {
-        checkEdgeAcyclic(tx, src, edgeType, dst, EDGE_SEMANTICS[edgeType].maxDepth);
-      }
-      const op = this.ops.edgeAdd(src, edgeType, dst, opts.weight);
-      this.journalLocal(tx, op, "edge", entityId, source.scope);
-      if (this.projectEdgeAdd(tx, op, { actor: this.actor, attrs }) === "collided") {
-        throw collisionError(op, entityId);
-      }
-      if (edgeType === "parent") this.applyParentEdgeAdd(tx, src, dst);
-      this.persistSeq(tx);
-    });
+    this.syncTail(tx);
+    // `parent` проверяется замыканием, без обхода дерева.
+    if (EDGE_SEMANTICS[edgeType].acyclic && edgeType !== "parent") {
+      checkEdgeAcyclic(tx, src, edgeType, dst, EDGE_SEMANTICS[edgeType].maxDepth);
+    }
+    const op = this.ops.edgeAdd(src, edgeType, dst, opts.weight);
+    this.journalLocal(tx, op, "edge", entityId, source.scope);
+    if (this.projectEdgeAdd(tx, op, { actor: this.actor, attrs }) === "collided") {
+      throw collisionError(op, entityId);
+    }
+    if (edgeType === "parent") this.applyParentEdgeAdd(tx, src, dst);
+    this.persistSeq(tx);
 
     const created = this.getEdge(src, edgeType, dst);
     if (created === undefined) {
@@ -941,17 +965,17 @@ export class GraphStore {
    * Теги читаются под блокировкой записи: соседний процесс мог добавить.
    */
   removeEdge(src: string, type: EdgeKind, dst: string): boolean {
+    return this.driver.tx("immediate", (tx) => this.removeEdgeIn(tx, src, type, dst));
+  }
+
+  private removeEdgeIn(tx: DbDriver, src: string, type: EdgeKind, dst: string): boolean {
     const edgeType = assertEdgeKind(type);
     const edge = this.getEdge(src, edgeType, dst);
     if (edge === undefined || edge.deleted_at !== null) return false;
     const scope = this.getNode(src, true)?.scope ?? "";
-    const entityId = edgeEntityId(src, edgeType, dst);
-
     // Правила — в ядре (A.applyLocalEdgeDel): все живые теги в операцию
     // (add-wins), гашение проекции и поддержка замыкания у `parent`.
-    return this.driver.tx("immediate", (tx) =>
-      runSync(A.applyLocalEdgeDel(this.applyCtx(), src, edgeType, dst, scope), tx),
-    );
+    return runSync(A.applyLocalEdgeDel(this.applyCtx(), src, edgeType, dst, scope), tx);
   }
 
   /**
@@ -1021,12 +1045,12 @@ export class GraphStore {
    * Контент-дубликат одного узла не роняет пакет (memory-0fs4rfa6xmha): он
    * разрешается детерминированно и попадает в `duplicates`.
    */
-  applyOps(ops: readonly Op[], origin: 0 | 1 = 0): ApplyResult {
+  applyOps(ops: readonly Op[], origin: 0 | 1 = 0, replicationScope?: string): ApplyResult {
     // Транзакция — дело хранилища (у SQLite это BEGIN IMMEDIATE), правила —
     // дело ядра. Здоровье дубликатов пересчитывается здесь же: оно читает всю
     // базу и к правилам слияния не относится.
     const result = this.driver.tx("immediate", (tx) => {
-      const r = runSync(A.applyOps(this.applyCtx(), ops, origin), tx);
+      const r = runSync(A.applyOps(this.applyCtx(), ops, origin, replicationScope), tx);
       if (r.settled) this.recordDuplicatesHealth(tx);
       return r;
     });
@@ -1405,15 +1429,15 @@ export class GraphStore {
     entityId: string,
     scope: string,
   ): void {
-    this.driver.tx("immediate", (tx) => {
-      const settled = runSync(
-        A.applyLocalOps(this.applyCtx(), () => mint(tx), entityId, scope, (op) =>
-          collisionError(op, entityId),
-        ),
-        tx,
-      );
-      if (settled) this.recordDuplicatesHealth(tx);
-    });
+    this.driver.tx("immediate", (tx) => this.applyLocalIn(tx, () => mint(tx), entityId, scope));
+  }
+
+  private applyLocalIn(tx: DbDriver, mint: () => readonly Op[], entityId: string, scope: string): void {
+    const settled = runSync(
+      A.applyLocalOps(this.applyCtx(), mint, entityId, scope, (op) => collisionError(op, entityId)),
+      tx,
+    );
+    if (settled) this.recordDuplicatesHealth(tx);
   }
 
 

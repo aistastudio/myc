@@ -104,6 +104,13 @@ export const Q = defineQueries({
       "origin",
     ],
   },
+  oplog_repair_replayed_birth: {
+    name: "oplog_repair_replayed_birth",
+    sql: `UPDATE oplog SET scope = ?1
+          WHERE op_id = ?2 AND entity_id = ?3 AND scope = '' AND origin = 0
+            AND entity = 'node' AND op = 'set' AND field IN ('kind', 'layer')`,
+    params: ["scope", "op_id", "entity_id"],
+  },
   oplog_since: {
     name: "oplog_since",
     sql: `SELECT seq, op_id, site_id, CAST(hlc AS TEXT) AS hlc, ts_ms, actor,
