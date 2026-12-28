@@ -7,7 +7,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run, type RunResult } from "../index.ts";
@@ -117,6 +117,28 @@ describe("Codex: хуки в .codex/hooks.json", () => {
     writeFileSync(join(linked, ".codex/myc-hooks.mjs"), 'console.log(`linked ${process.argv[2]}`)');
     expect(runHook(linkedSub)).toBe("linked session-start");
   });
+
+  test.skipIf(process.platform === "win32")("Codex hooks use the same PATH as MCP before a local build", async () => {
+    expect((await myc("wire", "--agents", "codex")).code).toBe(0);
+    const node = Bun.which("node")!;
+    for (const file of ["path-bin/myc", "dist/myc", "override/myc"]) {
+      write(file, `#!/bin/sh\nprintf '%s' '${file}'\n`);
+      chmodSync(join(dir, file), 0o755);
+    }
+    function runHelper(path: string, override = "") {
+      const result = Bun.spawnSync([node, join(dir, ".codex/myc-hooks.mjs"), "session-start"], {
+        cwd: dir,
+        stdin: Buffer.from(JSON.stringify({ cwd: dir })),
+        env: { ...process.env, PATH: join(dir, path), MYC_BIN: override },
+      });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      return JSON.parse(result.stdout.toString()).hookSpecificOutput.additionalContext;
+    }
+
+    expect(runHelper("path-bin")).toBe("path-bin/myc");
+    expect(runHelper("path-bin", join(dir, "override/myc"))).toBe("override/myc");
+    expect(runHelper("missing")).toBe("dist/myc");
+  }, 20_000);
 
   /**
    * ЕДИНИЦА ТАЙМАУТА — СЕКУНДЫ У ОБОИХ ХОСТОВ. У Codex это `hook.timeout_sec`,

@@ -75,7 +75,7 @@ import {
   type HookEvent,
   type HookSpec,
 } from "../hooks/templates.ts";
-import { LIFECYCLE_HOOKS_FLAG, setupConfirmations, type SetupConfirmation } from "../hooks/setup.ts";
+import { LIFECYCLE_HOOKS_FLAG, setupConfirmationNotes, setupConfirmations, type SetupConfirmation } from "../hooks/setup.ts";
 import {
   QUEUE_ENV,
   QUEUE_HELPER_MARK,
@@ -2010,7 +2010,6 @@ export function createWireCommand(registry: Registry, overrides: Partial<WireDep
       }
 
       const confirmations = setupConfirmations(agents, hooks);
-      const separateNotes = confirmations.filter(({ harness }) => harness !== "codex" || hooks === "none");
       const data: WireData = {
         root,
         agents,
@@ -2019,7 +2018,7 @@ export function createWireCommand(registry: Registry, overrides: Partial<WireDep
         actions: plan.actions.map((a) => ({ path: a.path, action: a.kind, detail: a.detail })),
         evicted: plan.evicted,
         untouched: plan.untouched,
-        notes: [...plan.notes, ...separateNotes.map(({ instruction }) => instruction)],
+        notes: [...plan.notes, ...setupConfirmationNotes(confirmations, hooks)],
         confirmation_required: confirmations,
         dry_run: dryRun,
         changed,

@@ -110,7 +110,7 @@ export const HOOK_SPECS: readonly HookSpec[] = [
 const GENERATED = "сгенерирован `myc wire`; правки будут перезаписаны";
 
 /** Один и тот же поиск бинаря во всех трёх helper'ах — чтобы не разъехались. */
-const binLookup = (directory: string) => [
+const BIN_LOOKUP = (directory = "DIR") => [
   "function bin() {",
   "  const env = process.env.MYC_BIN;",
   "  if (env && existsSync(env)) return env;",
@@ -123,7 +123,6 @@ const binLookup = (directory: string) => [
   '  return "myc"; // PATH; если и там нет — spawnSync вернёт ошибку, и мы выйдем 0',
   "}",
 ].join("\n");
-const BIN_LOOKUP = binLookup("DIR");
 
 export interface HelperOptions {
   readonly events: readonly HookEvent[];
@@ -152,7 +151,7 @@ const LIMIT = {
 ${limits}
 }[EV] ?? 2000;
 
-${BIN_LOOKUP}
+${BIN_LOOKUP()}
 
 let payload = {};
 try {
@@ -572,8 +571,9 @@ try {
   payload = JSON.parse(readFileSync(0, "utf8") || "{}");
 } catch {}
 
-// Поиск локальной сборки начинается в дереве установки helper, а myc
-// запускается в каталоге сессии (он может быть внутри связанного worktree).
+// myc запускается в каталоге сессии, в том числе в связанном worktree.
+// Как и MCP Codex, сначала ищем myc в PATH. Дерево helper'а нужно для
+// локальной сборки без установленного бинаря.
 const DIR = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
 const INSTALL_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -581,7 +581,7 @@ const LIMIT = {
 ${limits}
 }[EV] ?? 2000;
 
-${binLookup("INSTALL_ROOT")}
+${BIN_LOOKUP("INSTALL_ROOT")}
 
 const ARGS = {
 ${args}
@@ -590,13 +590,17 @@ ${args}
 if (!ARGS) process.exit(0);
 
 try {
-  const r = spawnSync(bin(), ARGS, {
+  const options = {
     cwd: DIR,
     timeout: LIMIT,
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,
     env: { ...process.env, MYC_HOOK: EV, MYC_HOOK_AGENT: "codex" },
-  });
+  };
+  const explicit = process.env.MYC_BIN;
+  const override = explicit && existsSync(explicit);
+  let r = spawnSync(override ? explicit : "myc", ARGS, options);
+  if (!override && r.error?.code === "ENOENT") r = spawnSync(bin(), ARGS, options);
   // additionalContext есть ТОЛЬКО у SessionStart: в схеме
   // pre-compact.command.output его нет вовсе (continue, stopReason,
   // suppressOutput, systemMessage — и всё). Печатать туда пакет значило бы
@@ -784,7 +788,7 @@ import { join } from "node:path";
 /** Каталог проекта: его даёт opencode в PluginInput, cwd сервера тут чужой. */
 let DIR = process.cwd();
 
-${BIN_LOOKUP}
+${BIN_LOOKUP()}
 
 /**
  * Один вызов myc: свой дедлайн, свой kill, ни одного проброшенного отказа.
@@ -1639,7 +1643,7 @@ const LIMIT = {
 ${limits}
 }[EV] ?? 2000;
 
-${BIN_LOOKUP}
+${BIN_LOOKUP()}
 
 const ARGS = {
 ${args}
@@ -1797,7 +1801,7 @@ const LIMIT = {
 ${limits}
 }[EV] ?? 2000;
 
-${BIN_LOOKUP}
+${BIN_LOOKUP()}
 
 const ARGS = {
 ${args

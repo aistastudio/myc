@@ -68,8 +68,8 @@ macOS, где Bun взял бы системную (на macOS 14 это 3.43.2)
 Одна команда:
 
 ```bash
-bun install -g @aistastudio/myc   # 5.13 МБ сжатый, 15.90 МБ распакованный, 16 файлов; модели не качаются
-myc --version                     # myc 0.6.10 (schema 1)
+bun install -g @aistastudio/myc   # 5.14 МБ сжатый, 15.91 МБ распакованный, 16 файлов; модели не качаются
+myc --version                     # myc 0.6.11 (schema 1)
 ```
 
 **Windows.** `npm install -g @aistastudio/myc` ставит нативный x64-бинарь
@@ -507,8 +507,8 @@ $ MYC_SESSION_ID=s1 myc recall "retries"        $ MYC_SESSION_ID=s2 myc recall "
 
 **Сторожа доказаны мутациями.** Каждый отказ и каждый инвариант сопровождается
 мутацией, которая его убирает; сторож, чьё удаление не роняет ни одного теста,
-считается отсутствующим. Полный прогон: 4328 pass / 1 fail / 27 skip
-(`bun test --timeout 30000`, 2026-12-27). Снимок прогона и названия падений записаны в [measurements.json](../site/measurements.json).
+считается отсутствующим. Полный прогон: 4331 pass / 4 fail / 27 skip
+(`bun test --timeout 30000`, 2026-12-28). Снимок прогона и названия падений записаны в [measurements.json](../site/measurements.json).
 
 ## Что умеет myc
 
