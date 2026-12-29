@@ -69,8 +69,8 @@ Install Bun: https://bun.sh
 Installation is one command:
 
 ```bash
-bun install -g @aistastudio/myc   # 5.14 MB compressed, 15.91 MB unpacked, 16 files; no models pulled
-myc --version                     # myc 0.6.11 (schema 1)
+bun install -g @aistastudio/myc   # 5.14 MB compressed, 15.92 MB unpacked, 16 files; no models pulled
+myc --version                     # myc 0.6.12 (schema 1)
 ```
 
 **Windows.** `npm install -g @aistastudio/myc` installs the native x64
@@ -514,8 +514,8 @@ last-writer-wins over whole records.
 
 **Guards are proved by mutation.** Every refusal and every invariant is
 accompanied by a mutation that removes it; a guard whose removal breaks no test
-is treated as absent. The full suite: 4331 pass / 4 fail / 27 skip
-(`bun test --timeout 30000`, 2026-12-28). See the test snapshot and failure names in [measurements.json](site/measurements.json).
+is treated as absent. The full suite: 4349 pass / 5 fail / 16 skip
+(`bun test --timeout 30000`, 2026-12-29). See the test snapshot and failure names in [measurements.json](site/measurements.json).
 
 ## What myc does
 
