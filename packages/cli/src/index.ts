@@ -226,6 +226,7 @@ function failureEnvelopeLine(
         hint: failure.hint,
       },
       diags,
+      failure.data,
     ),
   );
 }

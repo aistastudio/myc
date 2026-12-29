@@ -36,7 +36,8 @@
  * (memory-h12hjebzr0he).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import {
@@ -75,18 +76,20 @@ import type {
   CommandResult,
   Registry,
 } from "../registry.ts";
-import { swarmMigrations, BOOKKEEPING_TABLE } from "@myc/swarm";
+import { swarmMigrations, BOOKKEEPING_TABLE, HARNESSES, type Harness } from "@myc/swarm";
 import { openDriver, sqliteFailure, type CliDriver } from "./store.ts";
 import { checkBackground, type BackgroundSection } from "../background-health.ts";
-import { findWorkspaceDb } from "./wsfind.ts";
+import { findWorkspaceDb, isRepoDir, readWorktreeLink, workspaceDirOfDb } from "./wsfind.ts";
 import {
   HOLLOW_STATUS,
   readCounters,
   SELF_REPORTING_HOOKS,
   type HookCounter,
 } from "../hooks/counters.ts";
-import { HOOK_SPECS, type HookEvent } from "../hooks/templates.ts";
+import { CODEX_EVENTS, CODEX_HELPER_REL, HOOK_SPECS, KIMI_EVENTS, MCODE_EVENTS, MCODE_HELPER_REL, type HookEvent } from "../hooks/templates.ts";
+import { codexProtocolEvent, inspectCodexHooks, type CodexInspection } from "../hooks/codex-inspection.ts";
 import { CLI_VERSION } from "../index.ts";
+import { envelopeLine, errorEnvelope, okEnvelope } from "../envelope.ts";
 import {
   isOurStatusLine,
   orcaClaimsStatusLine,
@@ -95,6 +98,7 @@ import {
 } from "../statusline-config.ts";
 import {
   generatedFiles,
+  CODEX_HOOKS_REL,
   isOpencodeServerOurs,
   isUserHookEntry,
   mycPermissions,
@@ -623,12 +627,17 @@ function checkRecount(driver: CliDriver): RecountSection {
 export interface HookReport {
   readonly event: string;
   readonly command: string;
-  /** Стоит ли хук по журналу `myc wire`. `null` — журнала нет, знать неоткуда. */
+  /** Установка по журналу `myc wire` или по диску с --agent; null — неизвестно. */
   readonly installed: boolean | null;
   readonly verdict: Verdict;
   readonly detail: string;
   readonly count?: number;
   readonly last_at?: number;
+  readonly last_status?: string;
+  readonly last_ms?: number;
+  readonly installation?: "installed" | "missing" | "unknown" | "unsupported";
+  readonly trust?: "trusted" | "pending" | "disabled" | "not_loaded" | "unknown" | "not_applicable";
+  readonly execution?: "succeeded" | "failed" | "not_observed" | "not_applicable";
 }
 
 /**
@@ -651,6 +660,7 @@ export interface GeneratedReport {
 }
 
 export interface HooksSection {
+  readonly agent?: Harness;
   /** Журнал проектной проводки (`.myc/wire.json` рабочего дерева) есть. */
   readonly journal: boolean;
   /**
@@ -778,6 +788,7 @@ function checkGenerated(
   journalDir: string,
   journal: Journal | null,
   events: readonly HookEvent[],
+  selection?: { agent: Harness; helper: string },
 ): GeneratedReport[] {
   if (journal === null) {
     return [
@@ -796,10 +807,11 @@ function checkGenerated(
   // ровном месте.
   const outputs: readonly ("json" | "text")[] =
     journal.hook_output !== undefined ? [journal.hook_output] : ["json", "text"];
-  const variants = outputs.map((o) => generatedFiles(root, events, o));
+  const variants = outputs.map((o) => generatedFiles(root, events, o, selection === undefined ? undefined : [selection.agent]));
   const out: GeneratedReport[] = [];
 
   for (const entry of journal.entries) {
+    if (selection !== undefined && entry.path !== selection.helper) continue;
     const expected = variants.map((v) => v.get(entry.path)).filter((c): c is string => c !== undefined);
     if (expected.length === 0) continue; // конфиг харнесса, а не наш файл целиком
     const expectedHashes = expected.map(wireHash);
@@ -1107,6 +1119,237 @@ function recordOf(v: unknown): Record<string, unknown> {
 
 function listOf(v: unknown): unknown[] {
   return Array.isArray(v) ? v : [];
+}
+
+interface HookProfile {
+  readonly helper: string;
+  readonly config?: string;
+  readonly events?: ReadonlyMap<HookEvent, string>;
+  readonly plugin?: true;
+  readonly user?: (paths: UserPaths) => { helper: string; config?: string };
+  readonly inspectTrust?: true;
+}
+
+const HOOK_PROFILES: Record<Harness, HookProfile> = {
+  codex: { helper: CODEX_HELPER_REL, config: CODEX_HOOKS_REL, events: CODEX_EVENTS, inspectTrust: true },
+  claude: {
+    helper: ".claude/helpers/myc-hooks.mjs",
+    config: ".claude/settings.json",
+    user: (paths) => ({ helper: paths.helper, config: paths.settings }),
+  },
+  opencode: { helper: ".opencode/plugin/myc.ts", plugin: true, user: (paths) => ({ helper: paths.opencodePlugin }) },
+  mimo: { helper: ".mimocode/plugin/myc.ts", plugin: true },
+  kimi: { helper: ".kimi-code/myc-hooks.mjs", events: KIMI_EVENTS },
+  mcode: { helper: MCODE_HELPER_REL, events: MCODE_EVENTS },
+};
+
+function hookProjectDir(cwd: string, dbPath: string): string {
+  const workspace = workspaceDirOfDb(dbPath);
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    if (dir === workspace || isRepoDir(dir)) return dir;
+    if (dirname(dir) === dir) return cwd;
+  }
+}
+
+interface HookFiles {
+  readonly helper: string;
+  readonly config?: string;
+}
+
+interface HookDeclaration {
+  readonly path: string;
+  readonly commands: readonly string[];
+}
+
+function hookDeclaration(path: string, event: string, helper: string): HookDeclaration | "unreadable" | undefined {
+  const { value, broken } = readJsonFile(path);
+  if (broken || (value === null && existsSync(path))) return "unreadable";
+  const groups = listOf(recordOf(value?.hooks)[event]);
+  const commands = groups
+    .flatMap((group) => listOf(recordOf(group).hooks))
+    .map((handler) => recordOf(handler).command)
+    .filter((command): command is string => typeof command === "string" && command.includes(helper));
+  return commands.length === 0 ? undefined : { path, commands };
+}
+
+interface Installation {
+  readonly state: NonNullable<HookReport["installation"]>;
+  readonly detail: string;
+  readonly declarations?: readonly HookDeclaration[];
+  readonly helper?: string;
+}
+
+function hookInstallation(
+  profile: HookProfile,
+  files: readonly HookFiles[],
+  spec: (typeof HOOK_SPECS)[number],
+): Installation {
+  if (profile.config !== undefined) {
+    // Codex can load the main checkout's declarations in a worktree. Match the
+    // actual inventory to either config, checking the command as well as the path.
+    const declarations: HookDeclaration[] = [];
+    let unreadable: string | undefined;
+    let declaredHelper: string | undefined;
+    for (const { config, helper } of files) {
+      if (config === undefined) continue;
+      const declaration = hookDeclaration(
+        config, profile.events?.get(spec.event) ?? spec.claudeEvent, profile.inspectTrust ? profile.helper : "myc-hooks.mjs",
+      );
+      if (declaration === "unreadable") {
+        unreadable = config;
+        if (!profile.inspectTrust) break;
+        continue;
+      }
+      if (declaration === undefined) continue;
+      declarations.push(declaration);
+      declaredHelper ??= helper;
+      if (!profile.inspectTrust) break;
+    }
+    if (declaredHelper === undefined) {
+      return unreadable === undefined
+        ? { state: "missing", detail: "no myc entry for this event in the hook config" }
+        : { state: "unknown", detail: `cannot read hook config ${unreadable}` };
+    }
+    // The Codex wrapper looks for the worktree helper first, then the main checkout.
+    const helper = (profile.inspectTrust ? files.find((f) => existsSync(f.helper))?.helper : undefined) ?? declaredHelper;
+    const source = declarations[0]!.path;
+    if (fileTextOrNull(helper) === null) {
+      return { state: "missing", detail: `entry in ${source}, helper missing or unreadable: ${helper}`, declarations };
+    }
+    return { state: "installed", detail: `entry in ${source} uses ${helper}`, declarations, helper };
+  }
+
+  const helper = files.find((f) => existsSync(f.helper))?.helper;
+  if (helper === undefined) return { state: "missing", detail: `no ${profile.helper}` };
+  const text = fileTextOrNull(helper);
+  if (text === null) return { state: "unknown", detail: `cannot read ${helper}` };
+  if (!profile.plugin) return { state: "unknown", detail: `helper at ${helper}; user-level registration unverified` };
+  if (!text.includes(JSON.stringify(spec.event))) {
+    return { state: "unknown", detail: `plugin at ${helper}; could not verify this event in it` };
+  }
+  return { state: "installed", detail: `event handler in ${helper}`, helper };
+}
+
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function hookTrust(
+  installation: Installation,
+  event: HookEvent,
+  inventory: CodexInspection | undefined,
+): { state: NonNullable<HookReport["trust"]>; detail?: string } {
+  if (installation.state === "missing" && installation.declarations === undefined) return { state: "not_applicable" };
+  if (installation.state === "unknown") return { state: "unknown" };
+  if (inventory === undefined) return { state: "unknown", detail: "host trust not checked" };
+  if (!inventory.ok) return { state: "unknown", detail: inventory.detail };
+  const declarations = installation.declarations ?? [];
+  const paths = declarations.map((d) => canonicalPath(d.path));
+  const handlers = inventory.hooks.filter((hook) =>
+    hook.source === "project" && hook.eventName === codexProtocolEvent(event) &&
+    declarations.some((d, index) => typeof hook.command === "string" &&
+      d.commands.includes(hook.command) && paths[index] === canonicalPath(hook.sourcePath))
+  );
+  if (handlers.length === 0) {
+    return { state: "not_loaded", detail: "Codex did not list this hook; check project trust and /hooks" };
+  }
+  const inherited = [...new Set(handlers.map((h) => canonicalPath(h.sourcePath)))].filter((path) => path !== paths[0]);
+  const source = inherited.length === 0 ? "" : `Codex loaded ${inherited.join(", ")}. `;
+  if (handlers.some((h) => !h.enabled)) return { state: "disabled", detail: `${source}check /hooks in Codex` };
+  if (handlers.some((h) => h.trustStatus === "untrusted" || h.trustStatus === "modified")) {
+    return { state: "pending", detail: `${source}review this hook in Codex /hooks` };
+  }
+  const state = handlers.every((h) => h.trustStatus === "trusted" || h.trustStatus === "managed") ? "trusted" : "unknown";
+  return { state, ...(source.length === 0 ? {} : { detail: source.trim() }) };
+}
+
+async function checkAgentHooks(
+  agent: Harness,
+  cwd: string,
+  dbPath: string,
+  registry: Registry,
+  env: NodeJS.ProcessEnv,
+  inspectCodex: typeof inspectCodexHooks,
+): Promise<HooksSection> {
+  const profile = HOOK_PROFILES[agent];
+  const root = hookProjectDir(cwd, dbPath);
+  const link = profile.inspectTrust ? readWorktreeLink(root) : undefined;
+  const countersDir = dirname(dbPath);
+  const journalDir = join(root, ".myc");
+  const journal = readWireJournal(join(journalDir, WIRE_JOURNAL));
+  const counters = readCounters(countersDir).hooks;
+  const projectFiles = (dir: string): HookFiles => ({
+    helper: join(dir, profile.helper),
+    ...(profile.config === undefined ? {} : { config: join(dir, profile.config) }),
+  });
+  const files = [projectFiles(root)];
+  if (link !== undefined) files.push(projectFiles(link.mainRoot));
+  const paths = profile.user === undefined ? null : userPaths(env);
+  if (paths !== null && profile.user !== undefined) files.push(profile.user(paths));
+
+  const events = HOOK_SPECS.map((spec) => ({
+    spec,
+    installation: !registry.hasTop(spec.command) ||
+      (profile.events !== undefined && !profile.events.has(spec.event))
+      ? undefined
+      : hookInstallation(profile, files, spec),
+  }));
+  const inventory = profile.inspectTrust && events.some((e) => e.installation?.declarations !== undefined)
+    ? await inspectCodex(cwd, env)
+    : undefined;
+  const reports = events.map(({ spec, installation }): HookReport => {
+    const { event, command } = spec;
+    if (installation === undefined) {
+      return {
+        event, command, installed: false, installation: "unsupported", trust: "not_applicable", execution: "not_applicable",
+        verdict: "n/a", detail: "this build does not wire this event for the selected agent",
+      };
+    }
+    const trust = hookTrust(installation, event, inventory);
+    const recorded = counters?.[`${agent}:${event}`];
+    const last = recorded != null && Number.isFinite(recorded.count) && recorded.count > 0 &&
+      Number.isFinite(new Date(recorded.last_at).getTime()) &&
+      Number.isFinite(recorded.last_ms) && typeof recorded.last_status === "string"
+      ? recorded
+      : undefined;
+    const execution = last === undefined ? "not_observed" : last.last_status === "ok" ? "succeeded" : "failed";
+    const drift = installation.state === "missing" || trust.state === "pending" || trust.state === "disabled" ||
+      trust.state === "not_loaded" || execution === "failed";
+    const verdict: Verdict = drift ? "drift" : trust.state === "trusted" && execution === "succeeded" ? "ok" : "unknown";
+    const run = last === undefined ? "no execution recorded" :
+      `${execution}, ${times(last.count)}, last ${when(last.last_at)} (${last.last_status}, ${last.last_ms} ms)`;
+    const reason = last === undefined ? undefined : HOLLOW_STATUS[last.last_status];
+    return {
+      event, command, verdict,
+      installation: installation.state,
+      installed: installation.state === "unknown" ? null : installation.state === "installed",
+      trust: trust.state,
+      execution,
+      detail: `${installation.state}: ${installation.detail}; trust ${trust.state}${trust.detail ? ` (${trust.detail})` : ""}; ${run}${reason ? `: ${reason}` : ""}`,
+      ...(last === undefined ? {} : { count: last.count, last_at: last.last_at, last_status: last.last_status, last_ms: last.last_ms }),
+    };
+  });
+  const wired = events.flatMap(({ spec, installation }) =>
+    installation?.helper === join(root, profile.helper) ? [spec.event] : []
+  );
+  const generated = journal === null || wired.length === 0 ? [] :
+    checkGenerated(root, journalDir, journal, wired, { agent, helper: profile.helper });
+  const split = countersDir === journalDir ? undefined :
+    `counters from ${countersDir}; hook configuration for working tree ${root}`;
+  const checks: Check[] = [
+    ...(split === undefined ? [] : [{ name: "sources", verdict: "ok" as const, detail: split }]),
+    ...reports.map(({ event, verdict, detail }) => ({ name: event, verdict, detail })),
+    ...generated.map(({ path, verdict, detail }) => ({ name: path, verdict, detail })),
+  ];
+  return {
+    agent, journal: journal !== null, hooks: reports, generated, checks, countersDir, journalDir,
+    ...(split === undefined ? {} : { split }),
+    user: { journal: null, checks: [] },
+  };
 }
 
 /** Команда для отчёта: целиком не печатаем — у orca она на две тысячи знаков. */
@@ -1546,6 +1789,7 @@ export interface DoctorData {
   readonly background?: BackgroundSection;
   readonly ok: boolean;
   readonly unknown: number;
+  readonly report?: string;
 }
 
 const MARK: Record<Verdict, string> = {
@@ -1578,14 +1822,63 @@ export function renderReport(data: DoctorData, verbose: boolean): string[] {
   const lines: string[] = [`database ${data.db}`];
   for (const name of data.sqlite !== undefined ? ["sqlite", ...data.sections] : data.sections) {
     const checks = name === "sqlite" ? data.sqlite!.checks : sectionChecks(data, name);
-    lines.push(`${TITLE[name] ?? name}`);
+    const agent = name === "hooks" ? data.hooks?.agent : undefined;
+    lines.push(agent === undefined ? TITLE[name] ?? name : `hooks (${agent})`);
     for (const c of checks) {
       lines.push(`  ${MARK[c.verdict]} ${c.name}: ${c.detail}`);
       if (!verbose) continue;
       for (const item of c.items ?? []) lines.push(`             ${item}`);
     }
   }
+  if (data.report !== undefined) lines.push(`JSON report saved to ${data.report}`);
   return lines;
+}
+
+function saveReport(
+  ctx: CommandContext,
+  data: DoctorData,
+  makeLine: (saved: DoctorData) => string,
+): DoctorData {
+  const suffix = data.hooks?.agent === undefined ? "" : `-${data.hooks.agent}`;
+  const path = join(dirname(data.db), `doctor-hooks${suffix}.json`);
+  if (canonicalPath(path) === canonicalPath(data.db)) {
+    ctx.warn("doctor.report_write", `could not save the JSON report: ${path} is the database path`);
+    return data;
+  }
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  const saved = { ...data, report: path };
+  try {
+    writeFileSync(tmp, makeLine(saved), { mode: 0o600, flag: "wx" });
+    renameSync(tmp, path);
+    return saved;
+  } catch {
+    ctx.warn("doctor.report_write", `could not save the JSON report to ${path}`);
+    return data;
+  } finally {
+    try { rmSync(tmp, { force: true }); } catch { /* The output envelope remains available. */ }
+  }
+}
+
+function doctorFailure(
+  ctx: CommandContext,
+  result: CommandFailure,
+  data: DoctorData,
+  verbose: boolean,
+): CommandFailure {
+  const msg = (report: DoctorData) => [result.msg, ...renderReport(report, verbose)].join("\n");
+  const report = ctx.flags["hooks"] === true ? saveReport(ctx, data, (saved) =>
+    envelopeLine(errorEnvelope("doctor", {
+      code: result.code, msg: msg(saved), exit: result.exit, hint: result.hint,
+    }, ctx.diagnostics, saved))
+  ) : data;
+  return { ...result, msg: msg(report), data: report };
+}
+
+function warnChecks(ctx: CommandContext, checks: readonly Check[]): void {
+  for (const c of checks) {
+    if (c.verdict === "drift") ctx.warn("doctor.drift", `${c.name}: ${c.detail}`);
+    else if (c.verdict === "unknown") ctx.warn("doctor.unknown", `${c.name}: ${c.detail}`);
+  }
 }
 
 function verdictOf(checks: readonly Check[]): { drift: number; unknown: number } {
@@ -1616,7 +1909,10 @@ function dbPathOf(ctx: CommandContext): { path: string } | CommandFailure {
  * MYC_HOME): тесты подменяют его, чтобы сверка никогда не читала настоящий
  * `~/.claude`.
  */
-export function createDoctorCommand(registry: Registry, overrides: { readonly env?: NodeJS.ProcessEnv } = {}): Command {
+export function createDoctorCommand(
+  registry: Registry,
+  overrides: { readonly env?: NodeJS.ProcessEnv; readonly inspectCodex?: typeof inspectCodexHooks } = {},
+): Command {
   const env = overrides.env ?? process.env;
   return {
     name: "doctor",
@@ -1629,6 +1925,7 @@ export function createDoctorCommand(registry: Registry, overrides: { readonly en
         description:
           "when each hook last fired, which events are not installed, and the user layer myc wire --scope user put in ~/.claude (and ~/.config/opencode)",
       },
+      { name: "agent", value: "string", description: `with --hooks, check one agent: ${HARNESSES.join(" | ")}` },
       {
         name: "background",
         description: "whether the background after commands keeps up: anchor sweeps and code-index refreshes against local writes",
@@ -1659,6 +1956,11 @@ export function createDoctorCommand(registry: Registry, overrides: { readonly en
       "another tool, its MCP server still registered (~/.claude.json is only read); with opencode " +
       "wired (--agents opencode), its plugin is what this build writes and mcp.myc is still in " +
       "opencode's global config (read as JSONC, never written).\n\n" +
+      "--hooks --agent checks one agent's installation and recorded executions. For Codex, " +
+      "it also queries the app-server hook inventory for load and trust status. Other hosts " +
+      "are not started and their trust status is unknown. A failed --hooks check saves the " +
+      "JSON report beside the database as doctor-hooks[-AGENT].json. The same report is in " +
+      "the data field of --json and --ndjson.\n\n" +
       "--background compares the marks the background leaves after commands (anchor_swept_at, " +
       "code_indexed_at) with local writes in the oplog. Age alone is not evidence — an idle " +
       "workspace has old marks by right; drift is a mark more than two periods overdue while " +
@@ -1671,6 +1973,12 @@ export function createDoctorCommand(registry: Registry, overrides: { readonly en
         hooks: ctx.flags["hooks"] === true,
         background: ctx.flags["background"] === true,
       };
+      const selectedAgent = ctx.flags["agent"];
+      const agent = HARNESSES.find((name) => name === selectedAgent);
+      if (selectedAgent !== undefined && (!want.hooks || agent === undefined)) {
+        return failure("usage.invalid", !want.hooks ? "--agent requires --hooks" :
+          `unknown agent "${selectedAgent}"; choose ${HARNESSES.join(", ")}`, ExitCode.USAGE);
+      }
       const all = !want.schema && !want.recount && !want.hooks && !want.background;
       const sections = (["schema", "recount", "hooks", "background"] as const).filter((s) => all || want[s]);
       const verbose = ctx.flags["verbose"] === true || !all;
@@ -1686,11 +1994,15 @@ export function createDoctorCommand(registry: Registry, overrides: { readonly en
       // конфиги харнесса и журнал их установки. Из git worktree это разные
       // каталоги, и `--hooks` спрашивает у каждого своё (см. checkHooks).
       const mycDir = dirname(dbPath);
-      const treeMycDir = join(resolve(ctx.globals.directory ?? process.cwd()), ".myc");
+      const cwd = resolve(ctx.globals.directory ?? process.cwd());
+      const treeMycDir = join(cwd, ".myc");
 
       // SQLite — до базы: на неподдерживаемой открытие откажет, и отказ обязан
       // нести этот раздел с лекарством, а не голое «cannot open».
       const sqlite = checkSqlite();
+      const hooks = !sections.includes("hooks") ? undefined : agent === undefined
+        ? checkHooks(mycDir, treeMycDir, registry, env)
+        : await checkAgentHooks(agent, cwd, dbPath, registry, env, overrides.inspectCodex ?? inspectCodexHooks);
 
       let driver: CliDriver | undefined;
       const needsDb = sections.includes("schema") || sections.includes("recount") || sections.includes("background");
@@ -1698,25 +2010,23 @@ export function createDoctorCommand(registry: Registry, overrides: { readonly en
         try {
           driver = openDriver(dbPath, undefined, { extensions: true });
         } catch (e) {
-          const refused = sqliteFailure(e);
-          if (refused !== undefined) {
-            const report = renderReport({ db: dbPath, sections: [], sqlite, ok: false, unknown: 0 }, true);
-            return { ...refused, msg: [refused.msg, ...report].join("\n") };
-          }
-          return failure(
+          const refused = sqliteFailure(e) ?? failure(
             "db.open",
             `cannot open the database: ${e instanceof Error ? e.message : String(e)}`,
             ExitCode.ERR,
           );
+          const checks = [...sqlite.checks, ...(hooks?.checks ?? [])];
+          warnChecks(ctx, checks);
+          return doctorFailure(ctx, refused, {
+            db: dbPath, sections: hooks === undefined ? [] : ["hooks"], sqlite, hooks,
+            ok: false, unknown: verdictOf(checks).unknown,
+          }, verbose);
         }
       }
 
       try {
         const schema = sections.includes("schema") ? await checkSchema(driver!) : undefined;
         const recount = sections.includes("recount") ? checkRecount(driver!) : undefined;
-        const hooks = sections.includes("hooks")
-          ? checkHooks(mycDir, treeMycDir, registry, env)
-          : undefined;
         const background = sections.includes("background")
           ? checkBackground(driver!.database, { env, now: Date.now() })
           : undefined;
@@ -1730,13 +2040,7 @@ export function createDoctorCommand(registry: Registry, overrides: { readonly en
         ];
         const { drift, unknown } = verdictOf(checks);
 
-        // Каждая находка уходит и в diagnostics: на ненулевом коде выхода
-        // конверт отказа несёт только code/msg/hint, и без warn[] агент не
-        // узнал бы, ЧТО именно разошлось, — только что «что-то».
-        for (const c of checks) {
-          if (c.verdict === "drift") ctx.warn("doctor.drift", `${c.name}: ${c.detail}`);
-          else if (c.verdict === "unknown") ctx.warn("doctor.unknown", `${c.name}: ${c.detail}`);
-        }
+        warnChecks(ctx, checks);
 
         const data: DoctorData = {
           db: dbPath,
@@ -1750,14 +2054,14 @@ export function createDoctorCommand(registry: Registry, overrides: { readonly en
           unknown,
         };
 
-        if (drift > 0) {
-          return failure(
-            "precond.drift",
-            [`drift: ${drift}`, ...renderReport(data, verbose)].join("\n"),
-            ExitCode.PRECOND,
-          );
-        }
-        return { ok: true, data, meta: { drift, unknown } };
+        if (drift > 0) return doctorFailure(
+          ctx, failure("precond.drift", `drift: ${drift}`, ExitCode.PRECOND), data, verbose,
+        );
+        const meta = { drift, unknown };
+        const report = want.hooks && ctx.globals.strict && ctx.diagnostics.size > 0
+          ? saveReport(ctx, data, (saved) => envelopeLine(okEnvelope("doctor", saved, meta, ctx.diagnostics)))
+          : data;
+        return { ok: true, data: report, meta };
       } finally {
         driver?.close();
       }

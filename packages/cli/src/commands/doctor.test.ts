@@ -14,7 +14,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -28,6 +28,7 @@ import { registerAll } from "../register.ts";
 import { createDoctorCommand, type DoctorData } from "./doctor.ts";
 import { generatedFiles, wireHash } from "./wire.ts";
 import { HOOK_SPECS } from "../hooks/templates.ts";
+import type { CodexInspection } from "../hooks/codex-inspection.ts";
 
 let dir: string;
 let dbPath: string;
@@ -106,6 +107,163 @@ function writeCounters(...entries: readonly CounterSpec[]): void {
   }
   writeFileSync(join(dir, ".myc", "hooks.json"), JSON.stringify({ v: 1, hooks }));
 }
+
+describe("myc doctor --hooks --agent", () => {
+  const command = "node .codex/myc-hooks.mjs session-start";
+  const compact = "node .codex/myc-hooks.mjs pre-compact";
+
+  function installCodex(): string {
+    mkdirSync(join(dir, ".codex"));
+    writeFileSync(join(dir, ".codex", "myc-hooks.mjs"), "// fixture\n");
+    const config = join(dir, ".codex", "hooks.json");
+    writeFileSync(config, JSON.stringify({
+      hooks: {
+        SessionStart: [{ hooks: [{ type: "command", command }] }],
+        PreCompact: [{ hooks: [{ type: "command", command: compact }] }],
+      },
+    }));
+    return config;
+  }
+
+  function entry(sourcePath: string, eventName: string, command: string, trustStatus = "trusted", enabled = true) {
+    return { sourcePath, source: "project", eventName, command, enabled, trustStatus };
+  }
+
+  function codexInspection(inspection: CodexInspection): void {
+    registry.register(createDoctorCommand(registry, {
+      env: { HOME: dir },
+      inspectCodex: async () => inspection,
+    }));
+  }
+
+  test("keeps agent-specific trust and execution separate in a saved failure report", async () => {
+    const source = installCodex();
+    codexInspection({
+      ok: true,
+      hooks: [
+        entry(source, "sessionStart", command, "modified"),
+        entry(source, "preCompact", compact),
+      ],
+    });
+    writeCounters(["codex:session-start", 2], ["claude:session-start", 9, "no-session"], ["claude:pre-compact", 8]);
+    const res = await doctor("--hooks", "--agent", "codex", "--ndjson");
+    const out = JSON.parse(text(res)) as Envelope;
+    expect(res.code).toBe(ExitCode.PRECOND);
+    expect(out.ok).toBe(false);
+    expect(out.error?.code).toBe("precond.drift");
+    expect(out.data?.hooks?.agent).toBe("codex");
+    expect(out.data?.hooks?.hooks).toEqual([
+      expect.objectContaining({ event: "session-start", installed: true, installation: "installed",
+        trust: "pending", execution: "succeeded", count: 2, last_status: "ok", last_ms: 12, verdict: "drift" }),
+      expect.objectContaining({ event: "pre-compact", trust: "trusted", execution: "not_observed", verdict: "unknown" }),
+      expect.objectContaining({ event: "post-edit", installation: "unsupported", verdict: "n/a" }),
+      expect.objectContaining({ event: "stop", installation: "unsupported", verdict: "n/a" }),
+    ]);
+    const report = join(dir, ".myc", "doctor-hooks-codex.json");
+    expect(out.data?.report).toBe(report);
+    expect(JSON.parse(readFileSync(report, "utf8"))).toEqual(out);
+  });
+
+  test("ignores foreign handlers and reports disabled or failed myc hooks", async () => {
+    const source = installCodex();
+    codexInspection({
+      ok: true,
+      hooks: [
+        entry(source, "sessionStart", "echo other"),
+        entry(join(dir, "other", "hooks.json"), "sessionStart", command),
+        entry(source, "preCompact", compact, "trusted", false),
+      ],
+    });
+    writeCounters(["codex:pre-compact", 1, "empty"]);
+    const out = await envelope("--hooks", "--agent", "codex");
+    expect(out.data?.hooks?.hooks[0]).toMatchObject({ installation: "installed", trust: "not_loaded" });
+    expect(out.data?.hooks?.hooks[1]).toMatchObject({ trust: "disabled", execution: "failed", last_status: "empty" });
+  });
+
+  test("finds config from a subdirectory and reports an unavailable trust probe", async () => {
+    installCodex();
+    codexInspection({ ok: false, detail: "Codex CLI is not on PATH" });
+    const nested = join(dir, "src");
+    mkdirSync(nested);
+    const res = await run(["-C", nested, "doctor", "--hooks", "--agent", "codex", "--strict", "--json"], { registry });
+    const out = JSON.parse(text(res)) as Envelope;
+    expect(res.code).toBe(ExitCode.DEGRADED);
+    expect(out.data?.hooks?.journalDir).toBe(join(dir, ".myc"));
+    expect(out.data?.hooks?.hooks[0]).toMatchObject({ trust: "unknown", verdict: "unknown" });
+    expect(out.data?.report).toBe(join(dir, ".myc", "doctor-hooks-codex.json"));
+    expect(JSON.parse(readFileSync(out.data!.report!, "utf8"))).toEqual(out);
+  });
+
+  test("reports a removed helper despite an earlier successful execution", async () => {
+    const source = installCodex();
+    codexInspection({ ok: true, hooks: [entry(source, "sessionStart", command)] });
+    rmSync(join(dir, ".codex", "myc-hooks.mjs"));
+    writeCounters(["codex:session-start", 1]);
+    mkdirSync(join(dir, ".myc", "doctor-hooks-codex.json"));
+    const out = await envelope("--hooks", "--agent", "codex");
+    expect(out.data?.hooks?.hooks[0]).toMatchObject({
+      installation: "missing", trust: "trusted", execution: "succeeded", verdict: "drift",
+    });
+    expect(out.data?.report).toBeUndefined();
+    expect(out.warn).toContainEqual(expect.objectContaining({ code: "doctor.report_write" }));
+  });
+
+  test("accepts Codex's main-checkout declarations in a linked worktree", async () => {
+    const source = installCodex();
+    const linked = join(dir, "linked");
+    const gitDir = join(dir, ".git", "worktrees", "linked");
+    mkdirSync(gitDir, { recursive: true });
+    mkdirSync(join(linked, ".codex"), { recursive: true });
+    writeFileSync(join(gitDir, "commondir"), "../..\n");
+    writeFileSync(join(linked, ".git"), `gitdir: ${gitDir}\n`);
+    writeFileSync(join(linked, ".codex", "hooks.json"), readFileSync(source));
+    codexInspection({ ok: true, hooks: [
+      entry(source, "sessionStart", command),
+      entry(source, "preCompact", compact),
+    ] });
+    writeCounters(["codex:session-start", 1], ["codex:pre-compact", 1]);
+    const res = await run(["-C", linked, "doctor", "--hooks", "--agent", "codex", "--json"], { registry });
+    const out = JSON.parse(text(res)) as Envelope;
+    expect(res.code).toBe(ExitCode.OK);
+    expect(out.data?.hooks?.countersDir).toBe(join(dir, ".myc"));
+    expect(out.data?.hooks?.journalDir).toBe(join(linked, ".myc"));
+    expect(out.data?.hooks?.hooks[0]).toMatchObject({ trust: "trusted", execution: "succeeded" });
+    expect(out.data?.hooks?.hooks[0]?.detail).toContain(`Codex loaded ${realpathSync(source)}`);
+  });
+
+  test("never replaces a database whose explicit path is the report path", async () => {
+    const database = join(dir, ".myc", "doctor-hooks-codex.json");
+    const bytes = readFileSync(dbPath);
+    writeFileSync(database, bytes);
+    const out = await envelope("--db", database, "--hooks", "--agent", "codex");
+    expect(out.error?.code).toBe("precond.drift");
+    expect(out.data?.report).toBeUndefined();
+    expect(out.warn).toContainEqual(expect.objectContaining({ code: "doctor.report_write" }));
+    expect(readFileSync(database)).toEqual(bytes);
+  });
+
+  test("checks Claude wiring and counters from files without probing the host", async () => {
+    mkdirSync(join(dir, ".claude", "helpers"), { recursive: true });
+    writeFileSync(join(dir, ".claude", "helpers", "myc-hooks.mjs"), "// fixture\n");
+    writeFileSync(join(dir, ".claude", "settings.json"), JSON.stringify({
+      hooks: { SessionStart: [{ hooks: [{ type: "command", command: "node .claude/helpers/myc-hooks.mjs" }] }] },
+    }));
+    writeCounters(["claude:session-start", 3], ["codex:session-start", 9, "no-session"]);
+    registry.register(createDoctorCommand(registry, {
+      env: { HOME: dir },
+      inspectCodex: async () => { throw new Error("Claude diagnostics must not call the Codex probe"); },
+    }));
+    const out = await envelope("--hooks", "--agent", "claude");
+    expect(out.data?.hooks?.hooks[0]).toMatchObject({
+      installation: "installed", trust: "unknown", execution: "succeeded", count: 3,
+    });
+  });
+
+  test("validates the agent filter before checking the workspace", async () => {
+    expect((await envelope("--agent", "codex")).error?.msg).toContain("--agent requires --hooks");
+    expect((await envelope("--hooks", "--agent", "other")).error?.msg).toContain("unknown agent");
+  });
+});
 
 /**
  * Зелёная база: все три самоотмечающихся события сработали. Нужна с тех пор,

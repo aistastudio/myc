@@ -140,8 +140,10 @@ installing lifecycle hooks. `--queue-hook` remains a separate Claude Code
 option. The `wizard.wiring.confirmation_required` field lists the approvals
 the selected hosts may request. In Codex, trust the project and review new or
 changed hooks with `/hooks`. In Claude Code, accept workspace trust and approve
-the project MCP server if prompted. `myc doctor --hooks` reports installation
-and recorded executions after a session.
+the project MCP server if prompted. Run `myc doctor --hooks --agent codex` to
+check Codex hook installation, trust, and the last recorded execution separately.
+Failed checks save a JSON report beside the database as `doctor-hooks-codex.json`.
+With `--json` or `--ndjson`, the report is also returned in `data`, even on error.
 In a linked worktree, `init` places the agent files in that worktree and uses
 the shared myc database in the main checkout.
 

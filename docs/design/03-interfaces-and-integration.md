@@ -2150,17 +2150,16 @@ $ myc wire --agents claude,opencode --dry-run
 ничего не записано (--dry-run)
 ```
 
-Проверка, что хуки живые, — часть `doctor` (счётчики последнего срабатывания
-пишет сам myc при каждом вызове хука):
+Команда `myc doctor --hooks --agent codex --json` проверяет хуки Codex.
+В отчёте об установке используются конфиг и helper рабочего дерева. Состояние
+доверия берётся из `hooks/list` Codex App Server, а последний результат — из
+счётчика выбранного агента рядом с базой. В worktree этот счётчик общий
+с основным checkout. Значение `not_observed` означает, что myc ещё не записал
+срабатывание. У остальных агентов доверие остаётся `unknown`.
 
-```
-$ myc doctor --hooks
-claude-code   session-start 12m назад · pre-compact 2 · post-edit 148 · stop 3   OK
-opencode      ни одного вызова за 7d                                             WARN
-              плагин на месте (.opencode/plugin/myc.ts), но события не приходят.
-              проверь: opencode --version ≥ 0.4, opencode.json:plugin включён
-codex         notify 14 · pre-compact недоступен в этой версии                   WARN
-```
+При ненулевом коде собранный отчёт остаётся в `data` JSON-конверта. Явный
+`--hooks` также сохраняет его рядом с базой в `doctor-hooks.json` или
+`doctor-hooks-<agent>.json` при фильтрации.
 
 ---
 

@@ -30,6 +30,7 @@ export const MYC_GITIGNORE_LINES = [
   // неотслеживаемыми в `git status` проекта (cherry, 2026-09-11) и уехали бы
   // в первый же `git add -A`.
   "hooks.json",
+  "doctor-hooks*.json",
   "wire.json",
   "bootstrap.cache.json",
   "anchor-dirty.log",

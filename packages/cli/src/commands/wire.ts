@@ -142,7 +142,7 @@ function isOurPermission(rule: unknown): boolean {
 }
 const TOML_NOTIFY_START = "# myc:notify:start";
 const TOML_NOTIFY_END = "# myc:notify:end";
-const CODEX_HOOKS_REL = ".codex/hooks.json";
+export const CODEX_HOOKS_REL = ".codex/hooks.json";
 const TOML_MCP_START = "# myc:mcp:start";
 const TOML_MCP_END = "# myc:mcp:end";
 /** Схему пишем только в созданный нами opencode.json — и снимаем вместе с ним. */
@@ -1463,6 +1463,7 @@ export function generatedFiles(
   root: string,
   events: readonly HookEvent[],
   hookOutput: "json" | "text",
+  agents: readonly Harness[] = HARNESSES,
 ): ReadonlyMap<string, string> {
   const plan = emptyPlan();
   const options: WireOptions = {
@@ -1481,7 +1482,7 @@ export function generatedFiles(
     env: {},
     platform: process.platform,
   };
-  for (const harness of HARNESSES) PLANNERS[harness](plan, options);
+  for (const harness of agents) PLANNERS[harness](plan, options);
   const out = new Map<string, string>();
   for (const a of plan.actions) if (a.nodes.length === 0) out.set(a.path, a.content);
   return out;

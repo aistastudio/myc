@@ -40,11 +40,12 @@ export function errorEnvelope(
   cmd: string,
   error: EnvelopeError,
   diags: Diagnostics,
+  data: unknown = null,
 ): Envelope {
   return {
     ok: false,
     cmd,
-    data: null,
+    data,
     meta: { degraded: diags.codes },
     warn: [...diags.items],
     error,

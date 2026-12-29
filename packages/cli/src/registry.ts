@@ -44,6 +44,8 @@ export type CommandSuccess = {
 
 export type CommandFailure = {
   ok: false;
+  /** Partial or diagnostic output collected before the failure. */
+  data?: unknown;
   /** стабильное пространство кодов: usage.*, notfound.*, conflict.*, … */
   code: string;
   msg: string;

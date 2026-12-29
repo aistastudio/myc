@@ -1671,7 +1671,7 @@ process.exit(0);
 }
 
 /** Что Kimi проверяет у записи хука: секунды, не миллисекунды (schema выше). */
-const KIMI_EVENTS: ReadonlyMap<HookEvent, string> = new Map([
+export const KIMI_EVENTS: ReadonlyMap<HookEvent, string> = new Map([
   ["session-start", "SessionStart"],
   ["pre-compact", "PreCompact"],
 ]);
@@ -1747,7 +1747,7 @@ export const MCODE_HELPER_REL = ".minimax/myc-hooks.mjs";
  *    cwd, trigger. Аргументы ниже написаны под эту схему.
  * 7. Таймаут в записи хука — секунды (как у Claude Code и Kimi).
  */
-const MCODE_EVENTS: ReadonlyMap<HookEvent, ClaudeEvent> = new Map([
+export const MCODE_EVENTS: ReadonlyMap<HookEvent, ClaudeEvent> = new Map([
   ["session-start", "SessionStart"],
   ["pre-compact", "PreCompact"],
 ]);
